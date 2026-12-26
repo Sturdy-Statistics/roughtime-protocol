@@ -10,12 +10,18 @@
 (set! *warn-on-reflection* true)
 
 (defn radi-seconds
-  "The RADI tag value MUST be a uint32 representing the server's
-  estimate of the accuracy of MIDP in seconds.  Servers that do not
-  have any leap second information SHOULD set the value of RADI to
-  at least 3."
-  ^bytes []
+  "Default estimate of the server's accuracy in seconds."
+  []
   10)
+
+(defn- radius-bytes
+  ^bytes [{:keys [version] :as opts}]
+  (let [radi (if (contains? opts :radi)
+               (:radi opts)
+               (time/seconds->radius version (radi-seconds)))]
+    (when-not (and (integer? radi) (<= 1 radi 0xffffffff))
+      (throw (ex-info "RADI must be a positive uint32" {:radi radi})))
+    (e/long->uint32-le radi)))
 
 ;;; Google protocol and IETF v0
 
@@ -101,23 +107,18 @@
         :version        - uint32 protocol version
         :midp           - Unix seconds for IETF, Unix microseconds for Google
                           (defaults to the current time)
-        :radi           - uint32 radius (defaults to 10)"
+        :radi           - optional positive uint32 in wire units (microseconds
+                          for Google and drafts 00–07, seconds from draft 08).
+                          The default represents ten seconds in all versions."
   ^bytes
-  [^bytes root {:keys [version
-                       midp
-                       ^Integer radi
-                       ^bytes nonce]
-                :or   {radi (radi-seconds)}}]
+  [^bytes root {:keys [version midp ^bytes nonce] :as opts}]
 
   (when-not (some #{(have some? version)} config/supported-versions)
     (throw (ex-info "VER must be included in VERS"
                     {:VER version :VERS config/supported-versions})))
 
-  (when-not (pos? radi)
-    (throw (ex-info "RADI must be non-zero" {:radi radi})))
-
   (let [us (if (some? midp) (time/unix->micros version midp) (now-micros))
-        args {:radi-bytes (e/long->uint32-le radi)
+        args {:radi-bytes (radius-bytes opts)
               :midp-bytes (time/timestamp-bytes (time/micros->timestamp version us))
               :root (have bytes? root)}]
 

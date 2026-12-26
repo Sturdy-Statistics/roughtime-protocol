@@ -205,7 +205,8 @@
     :ok))
 
 (defn process-time
-  "Report whole Unix seconds and a precise Unix midpoint in :midp-micros."
+  "Report whole Unix seconds, plus the precise Unix midpoint and radius
+   in microseconds for interval comparisons."
   [exchange]
   (let [version (get-version exchange)
         {:keys [maxt midp]} (get-timestamps exchange version)
@@ -216,4 +217,5 @@
      :maxt (time/micros->seconds maxt)
      :midp midp-seconds
      :midp-micros midp
+     :radi-micros (time/radius->micros version (get-in exchange [:parsed "SREP" "RADI"]))
      :local-time local-time}))

@@ -47,4 +47,6 @@
             ;; validate-response throws on failure, so assert it doesn't throw
             (assert-not-throws! "Response validation should not throw"
                                 #(client/validate-response exchange))
-            (is (map? (client/process-time exchange)))))))))
+            (let [raw-radius (get-in exchange [:parsed "SREP" "RADI"])]
+              (is (= (if (< ver 0x80000008) 10000000 10) raw-radius))
+              (is (= 10000000 (:radi-micros (client/process-time exchange)))))))))))

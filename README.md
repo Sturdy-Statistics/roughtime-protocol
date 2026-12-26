@@ -325,7 +325,7 @@ This behavior is controlled by the variable:
   1012)
 ```
 
-### Timestamps
+### Timestamps and radius
 
 The wire format of `MIDP`, `MINT` and `MAXT` depends on the version.
 Google uses Unix microseconds. [IETF drafts 00–07](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-07#section-5.1.5)
@@ -342,6 +342,12 @@ The parsed TLV values retain their wire representation. `client/process-time`
 reports `:midp` and `:maxt` in whole Unix seconds and preserves the precise
 midpoint in `:midp-micros`. `cert/verify-cert?` returns whole Unix seconds.
 Pass `{:version v}` to `cert/check-cert-expiration` for the certificate's version.
+
+The default radius is ten seconds. Google and drafts 00–07 encode this as
+10,000,000 microseconds in `RADI`. Draft 08 and later encode it as 10 seconds.
+An explicit `:radi` in `srep/srep-bytes` is a positive uint32 in the version's
+wire units. For comparisons, `client/process-time` returns `:radi-micros`
+in the same units as `:midp-micros` for every version.
 
 The clock uses 86,400-second days. An explicit leap second in an MJD
 timestamp cannot be represented on this time scale and fails decoding.

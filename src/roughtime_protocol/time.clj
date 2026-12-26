@@ -25,6 +25,19 @@
     (<= 0x80000000 version 0x80000007) :mjd
     :else :unix-seconds))
 
+(defn- radius-unit-micros [version]
+  (if (= :unix-seconds (timestamp-format version)) micros-per-second 1))
+
+(defn seconds->radius
+  "Convert a whole-second radius to the version's RADI units."
+  [version seconds]
+  (*' seconds (quot micros-per-second (radius-unit-micros version))))
+
+(defn radius->micros
+  "Return the duration of a wire RADI in microseconds."
+  [version radi]
+  (* radi (radius-unit-micros version)))
+
 (defn unix->micros
   "Explicit builder inputs historically use Unix microseconds for Google
    and Unix seconds for IETF versions."
