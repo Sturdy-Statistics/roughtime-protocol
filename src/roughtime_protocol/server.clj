@@ -85,32 +85,14 @@
            cert-map
            ^long min-size-bytes]
     :or {min-size-bytes config/min-msg-size}}]
-  (let [{:keys [nonce version _client-vers _message]}
-        (rq/parse-request request-bytes {:min-size-bytes min-size-bytes})
-
-        ;; hard-code for a single response
-        index          0
-        leaves         [(compat/merkle-leaf-data version nonce request-bytes)]
-
-        ;; merkle tree
-        opts           (compat/merkle-opts version)
-        root           (merkle/compute-root leaves opts)
-        path-bytes     (merkle/build-path leaves index opts)
-
-        ;; signed response
-        srep-bytes     (srep/srep-bytes root {:nonce nonce :version version})
-
-        cert-bytes     (get cert-map version)]
-
+  (let [{:keys [nonce version]}
+        (rq/parse-request request-bytes {:min-size-bytes min-size-bytes})]
     (rsp/response-bytes
      {:request-packet request-bytes
       :chosen-version version
       :nonce nonce
-      :srep-bytes srep-bytes
       :online-prv (have some? (:online-prv!! cert-map))
-      :cert-bytes (have bytes? cert-bytes)
-      :index index
-      :path path-bytes})))
+      :cert-bytes (have bytes? (get cert-map version))})))
 
 (defn batch-respond--single-version
   [version parsed-request-batch cert-map]

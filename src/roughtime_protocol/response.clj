@@ -1,7 +1,9 @@
 (ns roughtime-protocol.response
   (:require
+   [roughtime-protocol.compat :as compat]
    [roughtime-protocol.config :as config]
    [roughtime-protocol.endian :as e]
+   [roughtime-protocol.merkle :as merkle]
    [roughtime-protocol.tlv    :as tlv]
    [roughtime-protocol.srep   :as srep]
    [roughtime-protocol.sig    :as sig]
@@ -158,7 +160,8 @@
 ;;; Main Entry Point
 
 (defn response-bytes
-  "Dispatches response construction based on the negotiated version."
+  "Build a response for the negotiated version. If SREP is omitted, compute
+   its root from the request and proof (defaulting to a single leaf)."
   ^bytes
   [{:keys [^bytes request-packet
            ^Integer chosen-version
@@ -173,9 +176,11 @@
            chosen-version config/fiducial-version
            path (byte-array 0)}}]
   (let [srep-bytes (or srep-bytes
-                       (srep/srep-bytes request-packet
-                                        {:version chosen-version
-                                         :nonce nonce}))
+                       (let [leaf (compat/merkle-leaf-data chosen-version nonce request-packet)
+                             root (merkle/reconstruct-root
+                                   {:leaf-data leaf :index index :path-bytes path}
+                                   (compat/merkle-opts chosen-version))]
+                         (srep/srep-bytes root {:version chosen-version :nonce nonce})))
         signature  (or signature
                        (sig/sign-srep srep-bytes online-prv))
         common-args {:srep-bytes srep-bytes

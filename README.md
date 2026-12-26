@@ -322,10 +322,16 @@ This behavior is controlled by the variable:
   1012)
 ```
 
-### Merkle Tree order
+### Merkle trees
 
-There is some ambiguity in the protocol document about how to construct the Merkle tree; this library assumes a “natural” ordering, which appears to be consistent with the Cloudflare Roughtime implementation.
-See the file `tree-notes.md` for details.
+The library uses natural order for all wire versions, as clarified in
+[draft 16 §5.4.1](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-16#section-5.4.1).
+See [the ordering notes](tree-notes.md) for the history of the correction.
+
+Google uses the full SHA-512 digest. [Draft 02](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-02#section-6.3)
+uses SHA-512/256 for leaves and internal nodes. The other enabled drafts take
+the first 32 bytes of SHA-512. Use `compat/merkle-opts` to select the digest,
+node size and ordering together.
 
 ### Variable Naming Convention
 

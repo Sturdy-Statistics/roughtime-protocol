@@ -169,6 +169,9 @@
 
 (defn merkle-opts
   [version]
-  (cond
-    (= 0x00 version) {:hash-size 64 :tree-order :natural}
-    :else            {:hash-size 32 :tree-order :natural}))
+  ;; Drafts 02 and 07 specify SHA-512/256, a distinct 32-byte digest.
+  {:hash-size (if (= 0x00 version) 64 32)
+   :digest (case version
+             (0x80000002 0x80000007) :sha-512-256
+             :sha-512)
+   :tree-order :natural})

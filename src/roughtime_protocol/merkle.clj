@@ -1,7 +1,8 @@
 (ns roughtime-protocol.merkle
   (:require
-   [roughtime-protocol.util :as util :refer [sha512-bytes slice bytes=]]
-   [taoensso.truss :refer [have]]))
+   [roughtime-protocol.util :as util :refer [slice bytes=]]
+   [taoensso.truss :refer [have]])
+  (:import (java.security MessageDigest)))
 
 (set! *warn-on-reflection* true)
 
@@ -11,23 +12,41 @@
 
 ;;; Primitives
 
+(defn- tree-hash
+  "The original numeric argument selects a prefix of SHA-512."
+  ^bytes [opts prefix ^bytes left ^bytes right]
+  (let [size (if (map? opts) (:hash-size opts) opts)
+        algorithm (case (:digest opts :sha-512)
+                    :sha-512 "SHA-512"
+                    :sha-512-256 "SHA-512/256")
+        md (MessageDigest/getInstance algorithm)]
+    (.update md (byte prefix))
+    (.update md left)
+    (when right (.update md right))
+    (let [digest (.digest md)]
+      (cond
+        (= size (alength digest)) digest
+        (= size 32) (slice digest 0 32)
+        :else (throw (ex-info "Invalid Merkle digest size"
+                              {:algorithm algorithm :hash-size size}))))))
+
 (defn hash-leaf
-  "H(0x00 || data)"
-  ^bytes [^long hash-size ^bytes data]
-  (sha512-bytes hash-size LEAF-PREFIX data))
+  "H(0x00 || data) using Merkle options or a SHA-512 output size."
+  ^bytes [opts ^bytes data]
+  (tree-hash opts LEAF-PREFIX data nil))
 
 (defn hash-node
-  "H(0x01 || left || right)"
-  ^bytes [^long hash-size ^bytes left ^bytes right]
-  (sha512-bytes hash-size NODE-PREFIX left right))
+  "H(0x01 || left || right) using Merkle options or a SHA-512 output size."
+  ^bytes [opts ^bytes left ^bytes right]
+  (tree-hash opts NODE-PREFIX left right))
 
 ;;; Generation
 
 (defn- next-level
   "Computes the next level of the tree."
-  [nodes {:keys [hash-size tree-order]}]
+  [nodes {:keys [tree-order] :as opts}]
   (let [pairs (partition 2 2 [nil] nodes)
-        h     (fn [a b] (hash-node hash-size a b))]
+        h     (fn [a b] (hash-node opts a b))]
     (mapv (fn [[l r]]
             (if-not r
               ;; no sibling → hash with self
@@ -70,7 +89,7 @@
   (when-not (contains? #{:natural :mirrored} tree-order)
     (throw (ex-info "Invalid tree order" {:tree-order tree-order})))
 
-  (letfn [(hl [leaf] (hash-leaf hash-size (have bytes? leaf)))]
+  (letfn [(hl [leaf] (hash-leaf opts (have bytes? leaf)))]
     (loop [hashes (mapv hl leaves)]
       (if (= 1 (count hashes))
         (first hashes)
@@ -81,7 +100,7 @@
   ^bytes [{:keys [^bytes leaf-data
                   ^bytes path-bytes
                   ^long index]}
-          {:keys [hash-size tree-order]}]
+          {:keys [hash-size tree-order] :as opts}]
 
   (when-not (contains? #{32 64} hash-size)
     (throw (ex-info "Invalid hash size" {:hash-size hash-size})))
@@ -92,7 +111,7 @@
 
   (let [nodes        (chop-path path-bytes (long hash-size))
         path-count   (count nodes)
-        initial-hash (hash-leaf hash-size (have bytes? leaf-data))
+        initial-hash (hash-leaf opts (have bytes? leaf-data))
 
         pairs (case tree-order
                 :natural  (fn [even-bit? self sibling]
@@ -110,7 +129,7 @@
               even-bit?  (not (bit-test index i)) ; true for even index bit
 
               [left right] (pairs even-bit? current sibling)
-              next-hash    (hash-node hash-size left right)]
+              next-hash    (hash-node opts left right)]
           (recur (inc i) next-hash))
 
         ;; at the root; finished
@@ -130,7 +149,7 @@
   (when-not (contains? #{:natural :mirrored} tree-order)
     (throw (ex-info "Invalid tree order" {:tree-order tree-order})))
 
-  (letfn [(hl [leaf] (hash-leaf hash-size leaf))]
+  (letfn [(hl [leaf] (hash-leaf opts leaf))]
 
     (loop [level (mapv hl leaves)
            idx   (long index)
@@ -174,8 +193,8 @@
 (defn- build-tree-levels
   "Builds all levels of the tree from leaves up to the root.
    Returns a vector of levels, where each level is a vector of hashes."
-  [leaves {:keys [hash-size] :as opts}]
-  (let [leaf-hashes (mapv #(hash-leaf hash-size %) leaves)]
+  [leaves opts]
+  (let [leaf-hashes (mapv #(hash-leaf opts %) leaves)]
     (loop [levels [leaf-hashes]]
       (let [current-level (peek levels)]
         (if (= 1 (count current-level))
