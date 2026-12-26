@@ -72,124 +72,67 @@
       :online-prv (have some? (:online-prv!! cert-map))
       :cert-bytes (have bytes? (get cert-map version))})))
 
+;; Each distinct NONC would require its own signed SREP in these drafts.
+(def ^:private single-request-versions #{0x80000001 0x80000002})
+
 (defn batch-respond--single-version
+  "Sign one group of parsed requests. Drafts 01 and 02 get a nil per input."
   [version parsed-request-batch cert-map]
+  (when-not (every? #(= version (:version %)) parsed-request-batch)
+    (throw (ex-info "Batched requests must have consistent version."
+                    {:expected-versions version
+                     :versions (mapv :version parsed-request-batch)})))
 
-  (when (contains? #{0x80000001 0x80000002} version)
-    (throw (ex-info "Cannot batch draft versions 1 or 2 since SREP contains NONC"
-                    {:version version})))
-
-  (let [vs (mapv :version parsed-request-batch)]
-    (when-not (apply = vs)
-      (throw (ex-info "Batched requests must have consistent version."
-                      {:expected-versions version
-                       :versions vs}))))
-
-  (letfn [;; data for leaf node based on version
-          (leaf-data [parsed-req] (let [v  (:version       parsed-req)
-                                        nc (:nonce         parsed-req)
-                                        rb (:request-bytes parsed-req)]
-                                    (compat/merkle-leaf-data v nc rb)))]
-
-    (let [bytes-batch  (mapv :request-bytes parsed-request-batch)
-          leaves       (mapv leaf-data parsed-request-batch)
-          index-batch  (vec (range (count parsed-request-batch)))
-          nonce-batch  (mapv :nonce parsed-request-batch)
-
-          opts         (compat/merkle-opts version)
-
-          {:keys [root paths]} (merkle/build-all leaves opts)
-          path-batch   paths
-
-          ;;root         (merkle/compute-root leaves opts)
-          srep-bytes   (srep/srep-bytes root {:version version})
-          cert-bytes   (get cert-map version)
-
-          online-prv   (have some? (:online-prv!! cert-map))
-          signature    (sig/sign-srep srep-bytes online-prv)]
-
-      (mapv
-       #(rsp/response-bytes
-         {:request-packet (have bytes? %1)
-          :chosen-version version
-          :nonce (have bytes? %2)
-          :srep-bytes srep-bytes
-          :online-prv nil
-          :signature signature
-          :cert-bytes (have bytes? cert-bytes)
-          :index %3
-          :path %4})
-
-       bytes-batch
-       nonce-batch
-       index-batch
-       path-batch))))
-
-(defn- batch-respond--helper
-  [respond groups]
-  (->>
-   ;; loop over versions in the batch
-   (for [[version sub-batch] groups]
-     (let [pos-vals (mapv :pos sub-batch)]
-       (if version
-         ;; parse succeeded → process batch
-         (let [resp-batch (respond version sub-batch)]
-           (zipmap pos-vals resp-batch))
-         ;; parse failed → return nil for each request
-         (zipmap pos-vals (repeat nil)))))
-
-   ;; map of pos → response-bytes for the entire batch sorted by pos
-   (into (sorted-map))))
+  (if (contains? single-request-versions version)
+    (vec (repeat (count parsed-request-batch) nil))
+    (let [leaves (mapv (fn [{:keys [nonce request-bytes]}]
+                         (compat/merkle-leaf-data version nonce request-bytes))
+                       parsed-request-batch)
+          {:keys [root paths]} (merkle/build-all leaves (compat/merkle-opts version))
+          srep-bytes (srep/srep-bytes root {:version version})
+          cert-bytes (have bytes? (get cert-map version))
+          signature (sig/sign-srep srep-bytes (have some? (:online-prv!! cert-map)))]
+      (mapv (fn [i {:keys [request-bytes nonce]} path]
+              (rsp/response-bytes
+               {:request-packet (have bytes? request-bytes)
+                :chosen-version version
+                :nonce (have bytes? nonce)
+                :srep-bytes srep-bytes
+                :signature signature
+                :cert-bytes cert-bytes
+                :index i
+                :path path}))
+            (range (count parsed-request-batch)) parsed-request-batch paths))))
 
 (defn batch-respond
-  "Respond to a batch of RoughTime requests, which may ask for different versions.
+  "Respond to a batch of request packets, preserving input order.
 
-   ARGS
+   Invalid requests and requests negotiated as drafts 01 or 02 have nil
+   slots. Use respond for single requests that need those versions.
 
-    * `request-batch` - vec of full request bytes (packet or message, depending on version).
-    * :cert-map - a map containing:
-      - `:online-prv!!` ↦ online private key
-      - {every supported version} ↦ DELE cert compatible with that version
-
-   Returns a vec of responses matching the order of requests.  Invalid or unsupported
-   requests receive a `nil` response.
-
-   NOTE: versions 1 & 2 of the IETF protocal cannot be batched.  They receive nil responses
-   from this function."
-  [request-batch cert-map & {:keys [min-size-bytes]
+   An unexpected failure leaves the affected version's slots nil and calls
+   the optional :on-batch-error function with the version and exception."
+  [request-batch cert-map & {:keys [min-size-bytes on-batch-error]
                              :or {min-size-bytes config/min-msg-size}}]
-  (letfn [ ;; returns {:keys [:nonce :request-bytes :version :client-vers :message :message-len]}
-          (parse [^bytes request-bytes]
-            (try
-              (rq/parse-request request-bytes
-                                {:min-size-bytes min-size-bytes})
-              (catch Throwable _
-                nil)))
+  (letfn [(parse [pos request-bytes]
+            (when (bytes? request-bytes)
+              (try
+                (assoc (rq/parse-request request-bytes {:min-size-bytes min-size-bytes})
+                       :pos pos)
+                (catch clojure.lang.ExceptionInfo _ nil))))
 
-          (add-order [batch] (mapv #(assoc %1 :pos %2) batch (range (count batch))))
+          (respond-group [replies version requests]
+            ;; Leave the original slots empty. Never sign these individually.
+            (if (contains? single-request-versions version)
+              replies
+              (try
+                (let [responses (batch-respond--single-version version requests cert-map)]
+                  (reduce-kv (fn [out i response]
+                               (assoc out (:pos (nth requests i)) response))
+                             replies responses))
+                (catch Exception ex
+                  (when on-batch-error (on-batch-error version ex))
+                  replies))))]
 
-          (respond [version sub-batch]
-            (try
-              (batch-respond--single-version version sub-batch cert-map)
-              (catch Throwable _
-                (vec (repeat (count sub-batch) nil)))))]
-
-    (let [;; parse all.  parse failures → nil
-          parsed-batch' (mapv parse request-batch)
-
-          ;; add a :pos indexing original order
-          parsed-batch  (add-order parsed-batch')
-
-          ;; group by version.
-          ;; map of version ↦ [parsed-batch]
-          ;; failed parses end up under the `nil` key
-          groups       (group-by :version parsed-batch)
-
-          responses    (batch-respond--helper respond groups)]
-
-      ;; every response should be present (even if nil) and sorted
-      (assert (= (range (count request-batch))
-                 (keys responses)))
-
-      ;; return the response values
-      (vec (vals responses)))))
+    (let [groups (group-by :version (keep-indexed parse request-batch))]
+      (reduce-kv respond-group (vec (repeat (count request-batch) nil)) groups))))

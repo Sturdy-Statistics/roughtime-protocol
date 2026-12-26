@@ -13,8 +13,6 @@ See:
 * [roughtime-client](https://github.com/Sturdy-Statistics/roughtime-client) for a simple CLI client based on this codebase, or
 * [roughtime-server](https://github.com/Sturdy-Statistics/roughtime-server) for a full server based on this codebase.
 
-The library aims to support *all* non-expired protocol versions, spanning both the Google (version 0) and IETF eras (currently versions 1–15).
-
 [![Clojars Project](https://img.shields.io/clojars/v/com.sturdystats/roughtime-protocol.svg)](https://clojars.org/com.sturdystats/roughtime-protocol)
 
 ```clojure
@@ -23,10 +21,25 @@ The library aims to support *all* non-expired protocol versions, spanning both t
 
 ## Protocol support
 
-The library supports Google and IETF drafts 01–04, 06, 08–11 and the typed
-`0x8000000c` format used by drafts 14–15. The unversioned Google protocol
-uses the library identifier `0x00`. IETF draft 00 is also unversioned and
-has no separate implementation. Drafts 05 and 07 are disabled.
+| Protocol | Server support |
+| --- | --- |
+| Google (`0x00`) | Single requests and batches |
+| IETF drafts 01 and 02 | **Partial — single requests only** |
+| IETF drafts 03, 04, 06, 08–11 and the typed `0x8000000c` format used by drafts 14–15 | Single requests and batches |
+
+[Draft 01](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-01#section-6.2)
+and [draft 02](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-02#section-6.2)
+put each client's nonce (`NONC`) inside the signed response (`SREP`).
+Different nonces therefore require separate signatures.
+[Draft 03](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-03#section-6.2)
+moved the nonce outside `SREP`, allowing a group of requests to share a signature.
+
+Use `server/respond` for a single request. `server/batch-respond` always skips
+requests negotiated as draft 01 or 02, even if a version has only one request
+in the batch. Other versions keep their original positions in the result.
+
+IETF draft 00 is unversioned and has no separate implementation.
+Drafts 05 and 07 are disabled.
 
 The implementation has been tested against external test vectors for the following versions:
 
@@ -43,10 +56,6 @@ The implementation has also been tested against live traffic for the following v
 - **Version 8** — Cloudflare
 - **Version 11** — Cloudflare
 - **Version 14** — roughtime.se and int08h
-
-> Note: versions 1 and 2 of the IETF proposal put the NONC tag inside the SREP tag, which is signed.
-> This choice precludes batching responses, which is a key component of Roughtime and enables Roughtime to handle high traffic (see the Performance section below).
-> Thus, this library will respond to versions 1 and 2 serially, but will simply drop requests from these versions when responding in batches.
 
 ## Why?
 
@@ -67,7 +76,7 @@ This weakens the protocol’s ability to demonstrate server misbehavior.
 
 When the ecosystem is this small, **even one additional implementation materially improves robustness**.
 
-By supporting *all active versions* of the protocol, this library can act as a **compatibility bridge**, making it easier to write clients that support cross-version request chaining.
+The library supports chaining requests across Google and IETF versions.
 We also hope to make it easy for anyone interested to deploy a server.
 
 ## Example Usage
@@ -292,14 +301,16 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
       - :online-prv!! ↦ online private key
       - {every supported version} ↦ DELE cert compatible with that version
 
-   Returns a vec of responses matching the order of requests.  Invalid or unsupported
-   requests receive a `nil` response.
-
-   NOTE: versions 1 & 2 of the IETF protocal cannot be batched.  They receive nil 
-   responses from this function."
-  [request-batch cert-map]
+   Returns a vector in request order. Invalid requests and drafts 01 and 02
+   receive nil. An optional :on-batch-error function receives the version
+   and exception if processing that version fails."
+  [request-batch cert-map & {:keys [min-size-bytes on-batch-error]}]
   )
 ```
+
+For example, a batch of drafts `[01 08 02 08]` returns
+`[nil reply-1 nil reply-2]`. The two draft-08 replies share one signature.
+Match replies to requests before filtering out `nil` entries.
 
 ## Compatibility Notes
 

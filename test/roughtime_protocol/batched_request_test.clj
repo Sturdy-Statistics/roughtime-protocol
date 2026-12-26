@@ -1,7 +1,7 @@
 (ns roughtime-protocol.batched-request-test
   (:require
    [clojure.test :refer [deftest is testing]]
-   ;; [clojure.pprint :refer [pprint]]
+   [roughtime-protocol.sig :as sig]
    [roughtime-protocol.util :as u]
    [roughtime-protocol.sign :as sign]
    [roughtime-protocol.request :as rq]
@@ -55,7 +55,8 @@
 
 (deftest multi-version-batch-test
   (testing "batch-respond handles a mix of protocol versions and maintains order"
-    (let [versions [0x00 0x80000008 0x8000000b 0x8000000c]
+    (let [versions [0x00 0x80000003 0x80000004 0x80000006 0x80000008
+                    0x80000009 0x8000000a 0x8000000b 0x8000000c]
           lt!!     (sign/gen-ed25519-kp)
           lt-pub   (.getPublic lt!!)
           lt-prv!! (.getPrivate lt!!)
@@ -89,6 +90,66 @@
           (is (= :ok (client/validate-response exchange))
               (str "Validation failed for request at index " i)))))))
 
+(deftest single-request-only-drafts
+  (let [lt (sign/gen-ed25519-kp)
+        certs (server/mint-new-certificate-map (.getPrivate lt))
+        pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))
+        batch-version server/batch-respond--single-version
+        sign-srep sig/sign-srep
+        v1 0x80000001
+        v2 0x80000002
+        v3 0x80000003
+        v8 0x80000008]
+    (testing "Single-request drafts are also skipped by the lower-level batch API"
+      (doseq [version [v1 v2]]
+        (let [req (rq/parse-request (rq/make-request {:ver [version]}))]
+          (is (= [nil nil] (batch-version version [req req] certs))))))
+    (testing "Only the negotiated version matters, even with several offers"
+      (let [requests [(rq/make-request {:ver [v1 v2]})
+                      (rq/make-request {:ver [v1 v2 v3]})]]
+        (is (= [false true] (mapv bytes? (server/batch-respond requests certs))))))
+    (doseq [[versions expected] [[[v1 v8 v2 v8] [nil v8 nil v8]]
+                                 [[v2 0 v1 v3 v2 0] [nil 0 nil v3 nil 0]]
+                                 [[v1 v2 v1 v2] [nil nil nil nil]]]]
+      (testing (str "Negotiated versions " (mapv u/long->hex versions))
+        (let [requests (mapv #(rq/make-request {:ver [%]}) versions)
+              groups (atom [])
+              signatures (atom 0)
+              replies (with-redefs [server/batch-respond--single-version
+                                    (fn [version batch cert-map]
+                                      (swap! groups conj version)
+                                      (batch-version version batch cert-map))
+                                    sig/sign-srep
+                                    (fn [srep key]
+                                      (swap! signatures inc)
+                                      (sign-srep srep key))]
+                        (server/batch-respond requests certs))
+              served (set (remove nil? expected))]
+          (is (= served (set @groups))
+              "Only batchable versions enter the per-version responder")
+          (is (= (count served) @signatures) "One signature per served version")
+          (is (= (count requests) (count replies)))
+          (doseq [[i version] (map-indexed vector expected)]
+            (if version
+              (is (= :ok (client/validate-response
+                          (client/response->exchange
+                           {:request-bytes (requests i)
+                            :response-bytes {:bytes (replies i)}
+                            :server-map {:public-key pub}}))))
+              (is (nil? (replies i))))))))))
+
+(deftest signing-failure-isolated-from-policy-drops
+  (let [lt (sign/gen-ed25519-kp)
+        certs (server/mint-new-certificate-map (.getPrivate lt))
+        requests (mapv #(rq/make-request {:ver [%]}) [0x80000001 0x80000008 0x80000002 0])
+        errors (atom [])
+        ;; Missing the draft-08 certificate is a server error. Google still works.
+        replies (server/batch-respond requests (dissoc certs 0x80000008)
+                                      {:on-batch-error (fn [v ex] (swap! errors conj [v ex]))})]
+    (is (= [false false false true] (mapv bytes? replies)))
+    (is (= [0x80000008] (mapv first @errors)))
+    (is (instance? Exception (second (first @errors))))))
+
 (deftest batch-respond-error-handling-test
   (let [lt!!       (sign/gen-ed25519-kp)
         lt-prv!!   (.getPrivate lt!!)
@@ -103,9 +164,9 @@
     (testing "Malformed and unsupported requests result in nil responses within a batch"
       (let [request-batch [valid-req   ;; 0: Valid
                            junk-req    ;; 1: Parse Error
-                           v1-req      ;; 2: Batching unsupported (throws in sub-batch)
+                           v1-req      ;; 2: Single-request only
                            valid-req   ;; 3: Valid
-                           v2-req      ;; 4: Batching unsupported (throws in sub-batch)
+                           v2-req      ;; 4: Single-request only
                            junk-req]   ;; 5: Parse Error
 
             responses (server/batch-respond request-batch cert-map)]
@@ -121,6 +182,6 @@
           (is (nil?  (nth responses 5)) "Index 5 (junk) should be nil"))))
 
     (testing "A batch of entirely junk requests"
-      (let [junk-batch (vec (repeat 5 junk-req))
+      (let [junk-batch [junk-req nil junk-req (byte-array 0) junk-req]
             responses  (server/batch-respond junk-batch cert-map)]
         (is (= [nil nil nil nil nil] responses))))))
