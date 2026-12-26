@@ -5,6 +5,7 @@
    [roughtime-protocol.merkle :as merkle]
 
    [roughtime-protocol.config :as config]
+   [roughtime-protocol.time :as time]
    [roughtime-protocol.util :as u]
    [roughtime-protocol.sign :as sign]
    [roughtime-protocol.sig  :as sig]
@@ -27,45 +28,22 @@
   [^PrivateKey lt-prv!! & {:keys [expires-in-seconds]
                            :or {expires-in-seconds 3600}}]
   (let [^KeyPair online-key (sign/gen-ed25519-kp)
-
-        ;; Google protocol specifies time in microseconds; all other
-        ;; protocols specify time in seconds.
-        t0         (u/now-seconds)
-        t0-goog    (u/now-micros)
-
-        expires-in-us (* 1000 1000 expires-in-seconds)
-
-        ;; version 0 certificate: old dele context, time in micros
-        cert-v0    (cert/make-certificate
-                    (.getPublic online-key)
-                    lt-prv!!
-                    {:mint-seconds t0-goog
-                     :maxt-seconds (+ t0-goog expires-in-us)
-                     :version 0x00})
-
-        ;; version 1 certificate (IETF draft v1-v11): old dele context
-        cert-v1    (cert/make-certificate
-                    (.getPublic online-key)
-                    lt-prv!!
-                    {:mint-seconds t0
-                     :maxt-seconds (+ t0 expires-in-seconds)
-                     :version 0x8000000b}) ;any version from 1 - 11 is OK
-
-        ;; version 12 certificate (IETF draft 12): new dele context
-        cert-v12   (cert/make-certificate
-                    (.getPublic online-key)
-                    lt-prv!!
-                    {:mint-seconds t0
-                     :maxt-seconds (+ t0 expires-in-seconds)
-                     :version 0x8000000c})]
-
-    (letfn [(f [v] (cond
-                     (= 0x00 v) cert-v0
-                     (<= 0x80000001 v 0x8000000b) cert-v1
-                     (<= 0x8000000c v)            cert-v12))]
-      (into {:online-prv!! (.getPrivate online-key)}
-            (for [v config/supported-versions]
-              [v (f v)])))))
+        start (u/now-micros)
+        end (+ start (* time/micros-per-second expires-in-seconds))
+        issue (fn [v]
+                (cert/make-certificate (.getPublic online-key) lt-prv!!
+                                       {:version v :mint-micros start :maxt-micros end}))
+        ;; Share a delegation only when timestamp format and signature context agree.
+        google (issue 0x00)
+        early  (issue 0x80000001)
+        unix   (issue 0x80000008)
+        modern (issue 0x8000000c)]
+    (into {:online-prv!! (.getPrivate online-key)}
+          (for [v config/supported-versions]
+            [v (case (time/timestamp-format v)
+                 :unix-micros google
+                 :mjd early
+                 :unix-seconds (if (< v 0x8000000c) unix modern))]))))
 
 (defn respond
   "Respond to a single RoughTime request.

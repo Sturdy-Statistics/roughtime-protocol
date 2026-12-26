@@ -23,7 +23,10 @@ The library aims to support *all* non-expired protocol versions, spanning both t
 
 ## Protocol support
 
-All versions are supported **except** the expired IETF drafts **5** and **7**.
+The library supports Google and IETF drafts 01–04, 06, 08–11 and the typed
+`0x8000000c` format used by drafts 14–15. The unversioned Google protocol
+uses the library identifier `0x00`. IETF draft 00 is also unversioned and
+has no separate implementation. Drafts 05 and 07 are disabled.
 
 The implementation has been tested against external test vectors for the following versions:
 
@@ -321,6 +324,27 @@ This behavior is controlled by the variable:
   packet including the ROUGHTIM header)"
   1012)
 ```
+
+### Timestamps
+
+The wire format of `MIDP`, `MINT` and `MAXT` depends on the version.
+Google uses Unix microseconds. [IETF drafts 00–07](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-07#section-5.1.5)
+pack the Modified Julian Date into the upper 24 bits and UTC microseconds
+since midnight into the lower 40 bits. [Draft 08](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-08#section-5.1.5)
+and later use Unix seconds. All three formats are little-endian.
+
+The server adds the certificate lifetime before encoding the timestamps.
+For explicit inputs, `srep/srep-bytes` takes `:midp` in Unix seconds for IETF
+and Unix microseconds for Google. Use `:mint-micros` and `:maxt-micros` in
+`cert/make-certificate` for Unix microseconds across versions.
+
+The parsed TLV values retain their wire representation. `client/process-time`
+reports `:midp` and `:maxt` in whole Unix seconds and preserves the precise
+midpoint in `:midp-micros`. `cert/verify-cert?` returns whole Unix seconds.
+Pass `{:version v}` to `cert/check-cert-expiration` for the certificate's version.
+
+The clock uses 86,400-second days. An explicit leap second in an MJD
+timestamp cannot be represented on this time scale and fails decoding.
 
 ### Merkle trees
 

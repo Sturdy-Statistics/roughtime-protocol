@@ -1,7 +1,7 @@
 (ns roughtime-protocol.client
   (:require
    [roughtime-protocol.util       :as util]
-   [roughtime-protocol.time       :refer [format-duration]]
+   [roughtime-protocol.time       :as time]
    [roughtime-protocol.tlv        :as tlv]
    [roughtime-protocol.compat     :as compat]
    [roughtime-protocol.merkle     :as merkle]
@@ -114,11 +114,12 @@
      :lt-pub lt-pub}))
 
 (defn- get-timestamps
-  [exchange]
-  (let [midp  (get-in exchange [:parsed "SREP" "MIDP"])
-        mint  (get-in exchange [:parsed "CERT" "DELE" "MINT"])
-        maxt  (get-in exchange [:parsed "CERT" "DELE" "MAXT"])]
-    {:mint mint :midp midp :maxt maxt}))
+  "Return all three signed timestamps in Unix microseconds."
+  [exchange version]
+  (let [dele (get-in exchange [:parsed "CERT" "DELE"])]
+    {:mint (time/timestamp->micros version (get dele "MINT"))
+     :midp (time/timestamp->micros version (get-in exchange [:parsed "SREP" "MIDP"]))
+     :maxt (time/timestamp->micros version (get dele "MAXT"))}))
 
 (defn- validate-root
   [exchange & {:keys [chosen-version overrides]}]
@@ -171,7 +172,7 @@
         ;; signing keys
         {:keys [online-pub lt-pub]} (get-public-keys exchange)
         ;; timestamps
-        {:keys [mint midp maxt]} (get-timestamps exchange)
+        {:keys [mint midp maxt]} (get-timestamps exchange ver)
 
         ;; tests
         srep-ok      (sig/verify-srep? srep-bytes online-pub srep-sig)
@@ -191,10 +192,11 @@
                                        :lt-public-key (get-in exchange [:server-map :public-key])
                                        :dele-sig      (hx dele-sig)})))
     (when-not time-ok (throw (ex-info "Expired delegation signature"
-                                      {:mint mint
-                                       :maxt maxt
-                                       :midp midp
-                                       :expired-at (format-duration (- midp maxt))})))
+                                      {:mint (get-in exchange [:parsed "CERT" "DELE" "MINT"])
+                                       :maxt (get-in exchange [:parsed "CERT" "DELE" "MAXT"])
+                                       :midp (get-in exchange [:parsed "SREP" "MIDP"])
+                                       :expired-at (time/format-duration
+                                                    (quot (- midp maxt) time/micros-per-second))})))
     (when-not srep-ok (throw (ex-info "Invalid exchange signature"
                                       {:srep-bytes        (hx srep-bytes)
                                        :online-public-key (hx (get-in exchange [:parsed "CERT" "DELE" "PUBK"]))
@@ -202,16 +204,16 @@
 
     :ok))
 
-(defn process-time [exchange]
-  (let [{:keys [_mint maxt midp]} (get-timestamps exchange)
-        version    (get-version exchange)
-        f          (if (= 0x00 version) (fn [x] (quot x (* 1000 1000))) identity)
-
-        local-time (:now exchange)
-        skew       (long (- local-time (f midp)))
-        exp        (- maxt midp)]
-    {:skew skew
-     :online-key-expires-in (format-duration (f exp))
-     :maxt (f maxt)
-     :midp (f midp)
+(defn process-time
+  "Report whole Unix seconds and a precise Unix midpoint in :midp-micros."
+  [exchange]
+  (let [version (get-version exchange)
+        {:keys [maxt midp]} (get-timestamps exchange version)
+        midp-seconds (time/micros->seconds midp)
+        local-time (:now exchange)]
+    {:skew (long (- local-time midp-seconds))
+     :online-key-expires-in (time/format-duration (quot (- maxt midp) time/micros-per-second))
+     :maxt (time/micros->seconds maxt)
+     :midp midp-seconds
+     :midp-micros midp
      :local-time local-time}))

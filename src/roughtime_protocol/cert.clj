@@ -1,11 +1,11 @@
 (ns roughtime-protocol.cert
   (:require
-   [roughtime-protocol.util :as util :refer [now-seconds]]
+   [roughtime-protocol.util :as util]
    [roughtime-protocol.tlv :as tlv]
    [roughtime-protocol.endian :as e]
    [roughtime-protocol.sign :as ed]
    [roughtime-protocol.sig :as sig]
-   [roughtime-protocol.time :refer [format-duration]]
+   [roughtime-protocol.time :as time]
    [taoensso.truss :refer [have]])
   (:import
    (java.security PrivateKey PublicKey)))
@@ -13,16 +13,16 @@
 (set! *warn-on-reflection* true)
 
 (defn dele-bytes
-  "Build the DELE (delegation) TLV message."
-  ^bytes [^bytes online-pub-raw32 ^long mint-seconds ^long maxt-seconds]
+  "Build DELE from already encoded numeric wire timestamps."
+  ^bytes [^bytes online-pub-raw32 mint maxt]
   (when-not (= 32 (alength online-pub-raw32))
     (throw (ex-info "PUBK must be 32 raw bytes" {:len (alength online-pub-raw32)})))
-  (when-not (< mint-seconds maxt-seconds)
-    (throw (ex-info "MAXT must be greater than MINT" {:maxt maxt-seconds :mint mint-seconds})))
+  (when-not (< mint maxt)
+    (throw (ex-info "MAXT must be greater than MINT" {:maxt maxt :mint mint})))
   (tlv/encode-rt-message
    {"PUBK" online-pub-raw32
-    "MINT" (e/long->uint64-le (have pos? mint-seconds))
-    "MAXT" (e/long->uint64-le (have pos? maxt-seconds))}))
+    "MINT" (time/timestamp-bytes mint)
+    "MAXT" (time/timestamp-bytes maxt)}))
 
 (defn cert-bytes
   "Build the CERT TLV message by signing a DELE message."
@@ -32,17 +32,25 @@
                             "SIG"  sig})))
 
 (defn make-certificate
-  "Full flow to delegate a new online key."
+  "Delegate an online key. Supply :mint-micros and :maxt-micros as Unix
+   microseconds for all versions. The legacy :mint-seconds and :maxt-seconds
+   options use Unix seconds for IETF and Unix microseconds for Google."
   ^bytes [^PublicKey online-pub ^PrivateKey longterm-prv
-          {:keys [mint-seconds maxt-seconds version]}]
-  (let [online-pub-raw32 (-> online-pub
-                             ed/public-key->raw-pub32)
-        dele (dele-bytes online-pub-raw32 mint-seconds maxt-seconds)]
-    (cert-bytes dele longterm-prv {:version (have integer? version)})))
+          {:keys [mint-micros maxt-micros mint-seconds maxt-seconds version]}]
+  (let [v (have integer? version)
+        mint (or mint-micros (time/unix->micros v mint-seconds))
+        maxt (or maxt-micros (time/unix->micros v maxt-seconds))
+        dele (dele-bytes (ed/public-key->raw-pub32 online-pub)
+                         (time/micros->timestamp v mint)
+                         (time/micros->timestamp v maxt))]
+    (cert-bytes dele longterm-prv {:version v})))
+
+(defn- decode-time [version bs]
+  (time/timestamp->micros version (e/uint64-le->bigint bs)))
 
 (defn verify-cert?
   "Verify a CERT against a long-term public key.
-   Returns a map {:pubk raw32 :mint BigInt :maxt BigInt} on success."
+   Returns :pubk (raw32), :mint and :maxt (whole Unix seconds) on success."
   [^bytes cert ^PublicKey longterm-pub {:keys [version]}]
   (let [v    (have integer? version)
         m    (tlv/decode-rt-message cert)
@@ -54,21 +62,19 @@
       (let [dm      (tlv/decode-rt-message dele)
             pubk    (get dm "PUBK")
             mint-bs (get dm "MINT")
-            maxt-bs (get dm "MAXT")
-            f       (if (= 0x00 version) (fn [x] (quot x (* 1000 1000))) identity)]
+            maxt-bs (get dm "MAXT")]
         (when (and pubk mint-bs maxt-bs (= 32 (alength ^bytes pubk)))
           {:pubk pubk
-           :mint (f (e/uint64-le->bigint mint-bs))
-           :maxt (f (e/uint64-le->bigint maxt-bs))})))))
+           :mint (time/micros->seconds (decode-time v mint-bs))
+           :maxt (time/micros->seconds (decode-time v maxt-bs))})))))
 
 (defn check-cert-expiration
-  "Returns human-readable expiration info for a certificate."
-  [^bytes cert]
-  (let [m    (tlv/decode-rt-message cert)
-        dele (get m "DELE")
-        dm   (tlv/decode-rt-message dele)
-        maxt (get dm "MAXT")
-        t0   (now-seconds)]
-    {:now t0
-     :exp maxt
-     :expires-in (format-duration (- (long maxt) t0))}))
+  "Return :now and :exp in whole Unix seconds and a readable duration.
+   Pass :version for Google and early drafts. Defaults to Unix seconds."
+  [^bytes cert & {:keys [version] :or {version 0x80000008}}]
+  (let [dm (-> cert tlv/decode-rt-message (get "DELE") tlv/decode-rt-message)
+        maxt (decode-time version (get dm "MAXT"))
+        now (util/now-micros)]
+    {:now (time/micros->seconds now)
+     :exp (time/micros->seconds maxt)
+     :expires-in (time/format-duration (quot (- maxt now) time/micros-per-second))}))

@@ -1,7 +1,8 @@
 (ns roughtime-protocol.srep
   (:require
    [roughtime-protocol.config :as config]
-   [roughtime-protocol.util   :refer [now-seconds now-micros]]
+   [roughtime-protocol.util   :refer [now-micros]]
+   [roughtime-protocol.time   :as time]
    [roughtime-protocol.tlv    :as tlv]
    [roughtime-protocol.endian :as e]
    [taoensso.truss :refer [have]]))
@@ -95,14 +96,15 @@
   "Build SREP nested TLV per §5.2.5.
 
   Args:
-    - root: 32-byte Merkle root (from merkle/compute-root)
+    - root: 64-byte Google or 32-byte IETF Merkle root
     - options:
-        :chosen-version - uint32 protocol version
-        :midp           - uint64 midpoint time (defaults to now)
+        :version        - uint32 protocol version
+        :midp           - Unix seconds for IETF, Unix microseconds for Google
+                          (defaults to the current time)
         :radi           - uint32 radius (defaults to 10)"
   ^bytes
-  [^bytes root {:keys [^Integer version
-                       ^Integer midp
+  [^bytes root {:keys [version
+                       midp
                        ^Integer radi
                        ^bytes nonce]
                 :or   {radi (radi-seconds)}}]
@@ -114,10 +116,9 @@
   (when-not (pos? radi)
     (throw (ex-info "RADI must be non-zero" {:radi radi})))
 
-  (let [midp (or midp
-                 (if (= 0x00 version) (now-micros) (now-seconds)))
+  (let [us (if (some? midp) (time/unix->micros version midp) (now-micros))
         args {:radi-bytes (e/long->uint32-le radi)
-              :midp-bytes (e/long->uint64-le midp)
+              :midp-bytes (time/timestamp-bytes (time/micros->timestamp version us))
               :root (have bytes? root)}]
 
     (cond
