@@ -7,6 +7,17 @@
 (defn- endpoint [address]
   {:protocol "udp" :address address})
 
+(deftest verify-source-address-only
+  (let [server {:addresses [(endpoint "127.0.0.1:2002")]}
+        receive (fn [from opts]
+                  (with-redefs [udp/send-udp-once (fn [_ _ ^long _ms] {:from from :bytes (byte-array 1)})]
+                    (:from (udp/send-udp server (byte-array 1) (assoc opts :retries 0)))))
+        other-port (InetSocketAddress. "127.0.0.1" 5319)
+        other-ip (InetSocketAddress. "127.0.0.2" 2002)]
+    (is (= other-port (receive other-port {})))
+    (is (thrown-with-msg? ExceptionInfo #"No UDP response" (receive other-ip {})))
+    (is (= other-ip (receive other-ip {:verify-src? false})))))
+
 (deftest resolve-the-first-udp-endpoint
   ;; Exercise the real selection and parsing without doing DNS or opening a socket.
   (with-redefs [udp/resolve-host (fn [host ^long port]

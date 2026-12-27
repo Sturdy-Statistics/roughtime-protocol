@@ -1,10 +1,12 @@
 (ns roughtime-protocol.size-test
   (:require [clojure.test :refer [deftest is testing]]
+            [roughtime-protocol.client :as client]
             [roughtime-protocol.config :as config]
             [roughtime-protocol.packet :as packet]
             [roughtime-protocol.request :as request]
             [roughtime-protocol.server :as server]
-            [roughtime-protocol.sign :as sign]))
+            [roughtime-protocol.sign :as sign]
+            [roughtime-protocol.util :as u]))
 
 (set! *warn-on-reflection* true)
 
@@ -35,6 +37,18 @@
               (is (= size (:message-len parsed)) (str parsed))
               (is (bytes? (first (:replies single))))
               (is (bytes? (replies i))))))))))
+
+(deftest client-request-sizes
+  (let [key (u/bytes->b64 (byte-array 32))
+        sizes (fn [server]
+                (let [req (client/build-request-packet (assoc server :public-key key) nil)]
+                  [(:message-len (request/parse-request req)) (alength req)]))]
+    (testing "an omitted size defaults to 1024 message bytes before framing"
+      (is (= [1024 1024] (sizes {:version-no 0})))
+      (is (= [1024 1036] (sizes {:version-no config/fiducial-version}))))
+    (testing "an explicit size controls the message length"
+      (is (= [1280 1280] (sizes {:version-no 0 :msg-size 1280})))
+      (is (= [1012 1024] (sizes {:version-no config/fiducial-version :msg-size 1012}))))))
 
 (deftest default-request-limits
   (check-sizes 0 {} [[1012 #"smaller"] [1020 #"smaller"] [1024 nil]

@@ -111,7 +111,7 @@
          Defaults to `config/fiducial-version`.
 
      * nonce: byte[]
-         nonce for the request; 32 bytes for IETF; 64 bytes for Google
+         Use 64 bytes for Google and IETF drafts 01–04, 32 bytes from draft 05 onward.
          Defaults to `util/gen-nonce` of the required size.
 
      * msg-size: integer

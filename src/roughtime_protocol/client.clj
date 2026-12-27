@@ -15,14 +15,15 @@
 (set! *warn-on-reflection* true)
 
 (defn build-request-packet
-  ^bytes [server-map ^bytes nonce]
-  (let [public-key (-> server-map :public-key util/b64->bytes)
-        version-no (-> server-map :version-no)]
-    (request/make-request
-     {:public-key public-key
-      :ver [version-no]
-      :msg-size (:msg-size server-map)
-      :nonce nonce})))
+  "Build a request for the server's :version-no and base64 :public-key.
+   Omit :msg-size to use the request builder's default message length.
+   Pass nil for nonce to generate one of the required length."
+  ^bytes [{:keys [public-key version-no msg-size]} ^bytes nonce]
+  (request/make-request
+   (cond-> {:public-key (util/b64->bytes public-key)
+            :ver [version-no]
+            :nonce nonce}
+     (some? msg-size) (assoc :msg-size msg-size))))
 
 (defn response->exchange
   [{:keys [^bytes request-bytes
@@ -42,6 +43,9 @@
      :now           (util/now-seconds)}))
 
 (defn make-request
+  "Send a UDP request and return the decoded exchange for validate-response.
+   The server map's optional :msg-size sets the message size before framing
+   (default 1024 bytes). Omit :nonce to generate a fresh one."
   [server-map & {:keys [nonce]}]
   (let [req-raw   (build-request-packet server-map nonce)
         opts      {:timeout-ms 1000 :retries 2 :verify-src? true}

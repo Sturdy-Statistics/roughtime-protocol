@@ -85,26 +85,21 @@
    opts:
      :timeout-ms   per-attempt receive timeout (default 1000)
      :retries      number of *additional* attempts after the first (default 2)
-     :verify-src?  if true, drop packets not from the resolved IP:port (default true)
+     :verify-src?  require the resolved source IP, allowing any source port (default true)
    Returns {:bytes .. :from ..} or throws on failure."
   [server-map ^bytes req-bytes
    {:keys [timeout-ms retries verify-src?]
     :or   {timeout-ms 1000, retries 2, verify-src? true}}]
   (let [^InetSocketAddress addr    (resolve-server server-map)
-        ^InetAddress       want-ip (.getAddress addr)
-        _want-port (.getPort addr)]
+        ^InetAddress       want-ip (.getAddress addr)]
     (loop [attempt 0]
       (if (> attempt retries)
         (throw (ex-info "No UDP response received" {:server server-map
                                                     :attempts (inc retries)
                                                     :timeout-ms timeout-ms}))
         (if-let [{:keys [bytes from]} (send-udp-once addr req-bytes timeout-ms)]
-          ;; drop results from unexpected source
-          (if (and verify-src?
-                   (or (not (.equals want-ip (.getAddress ^InetSocketAddress from)))
-                       ;; NB cloudflare redirects to different port based on version
-                       false ;; (not= want-port (.getPort from))
-                       ))
+          ;; Some servers reply from a different UDP port.
+          (if (and verify-src? (not= want-ip (.getAddress ^InetSocketAddress from)))
             (recur (inc attempt))
             {:bytes bytes :from from})
           (recur (inc attempt)))))))

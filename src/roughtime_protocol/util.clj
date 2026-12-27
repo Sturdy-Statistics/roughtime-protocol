@@ -73,7 +73,7 @@
   (enc/thread-local (SecureRandom.)))
 
 (defn gen-nonce
-  "Generate a 32-byte cryptographic nonce."
+  "Generate a cryptographic nonce of :len bytes (default 32)."
   ^bytes [& {:keys [len] :or {len 32}}]
   (let [ba (byte-array len)]
     (.nextBytes ^SecureRandom @secure-rng ^bytes ba)

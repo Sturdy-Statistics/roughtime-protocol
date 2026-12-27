@@ -65,6 +65,10 @@ resolving the name and returns a map such as `{:host "::1" :port 2002}`.
 An invalid address or a server without a UDP entry raises `ExceptionInfo`
 before a lookup or send.
 
+`client/make-request` enables `:verify-src?` in `client-udp/send-udp`.
+The reply must come from the resolved IP address. The source port may
+differ because some servers reply from another UDP port.
+
 ### Client decoding
 
 `client/response->exchange` checks the request framing and decodes its `VER`
@@ -281,37 +285,34 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
 
 ## API
 
-### make a request
+### Make a request
+
+`client/make-request` sends a UDP request using a server map with
+`:addresses`, `:version-no` and a base64 `:public-key`. To build the same
+packet locally, call `(client/build-request-packet server nil)`. Passing
+`nil` generates a fresh nonce.
+
+The optional `:msg-size` in the server map sets the padded message length.
+Omitting it gives a 1,024-byte message. Google sends those 1,024 bytes
+directly. IETF adds a 12-byte header for a 1,036-byte packet. Set
+`:msg-size 1012` for a 1,024-byte IETF packet.
+
+The lower-level `request/make-request` returns packet bytes and uses the
+same size default. Its `:ver` option takes a sequence of wire versions and
+defaults to `[config/fiducial-version]`. Use `[0]` for Google. An optional
+`:public-key` here takes raw key bytes and adds `SRV` when supported.
+
 ```clj
-(defn make-request
-  "Build a RoughTime request which may be sent to a server.
+(require '[roughtime-protocol.request :as request])
 
-   Depending on the version, this is either a full Roughtime **packet**
-   (with ROUGHTIM header), or a bare RoughTime **message**.
-
-   Accepts the options
-
-     ver: nil or Seq[Integer]
-       Version numbers of the protocol.  nil for Google protocol.
-       Defaults to `config/fiducial-version`.
-
-     nonce: byte[]
-       nonce for the request; 32 bytes for IETF; 64 bytes for Google
-       Defaults to `util/gen-nonce` of the required size.
-
-     msg-size: integer
-       Pad the message to this many bytes (default 1024). IETF packets
-       add a 12-byte header. Google sends the bare message.
-
-     public-key: byte[]
-       Long-term public key for the server.  If specified, and if the protocol
-       version allows, we add a SRV tag to the request corresponding to this
-       key.
-
-   Returns request packet as a byte[]."
-  ^bytes [opts]
-  )
+(request/make-request {:ver [0]})                          ; 1024 bytes
+(request/make-request {:ver [0x8000000c]})                 ; 1036 bytes
+(request/make-request {:ver [0x8000000c] :msg-size 1012})  ; 1024 bytes
 ```
+
+Both APIs generate a nonce when you omit `:nonce`. If you supply one,
+use 64 bytes for Google and IETF drafts 01–04, and 32 bytes from draft
+05 onward.
 
 ### Respond to requests
 
