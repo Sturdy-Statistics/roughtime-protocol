@@ -215,50 +215,56 @@ The example iterates across all supported protocol versions.
 
 ## Performance
 
-This library is designed for high compatibility, but attempts to maintain acceptable performance.
+### Throughput
 
-While the parsing and logic is written in a high-level language, when processing batches the overhead compared to the Google C++ implementation is modest.
-In an informal test with ED25519 signatures stubbed to a no-op, this server respond to a single v0 request in 4.3 μs while the C++ code responded in 2.8 μs.
+On an Apple M5 with four workers, the protocol handled **334,659 signed
+replies per second** in batches of 256, the UDP server's default batch limit.
+Throughput rose from 89,446 replies per second at batch size 1 to a peak of
+336,805 at 128. Batches of 64 and 256 both came within 1% of that peak.
 
-Speed depends strongly on CPU architecture, on batch size, and on the protocol version.
-If performance is important to your application, we suggest you benchmark the code using your particular setup.
+![Signed replies per second by batch size on Apple M5, Apple M2 and AWS Graviton2](plots/throughput.png)
 
-The following script measures the throughput, or how quickly the code can respond to requests, as a function of batch size.
-It uses 4 cores by default; you can change this by modifying the `parallelism` parameter in the code.
+The [M5 measurements](plots/data/m5-4core.txt) use commit `3537c6b` and
+OpenJDK 26.0.1. Each M5 point is the harmonic mean of two runs with the
+same request count. The runs varied most at batch size 1,024, with 272,341
+and 316,480 replies per second.
 
+The 2023 M2 MacBook Air and EC2 `t4g` Graviton2 curves retain the
+[original measurements](plots/data/). That benchmark used a single-version
+helper and kept all replies in memory. The M5 runs used the public
+`server/batch-respond` function and counted completed replies.
+
+The [throughput benchmark](bench/load_test/throughput.clj) generates 131,072
+requests per pass using the typed IETF format (`0x8000000c`) and 1,024-byte
+messages. It measures request generation, parsing, Merkle proofs and Ed25519
+signing in memory. It excludes UDP transport and client verification.
+To try a different worker count, change `parallelism` in the benchmark.
+
+```sh
+clojure -X:throughput
 ```
-clj -X:throughput
-```
 
-Example measurements responding to protocol version 15 on a 2023 M2 MacBook Air, and on an EC2 `t4g` Graviton2 instance:
-
-![throughput](plots/throughput.png)
-
-(The Google protocol is approximately 2× faster.)
-While this codebase is not intended for high-traffic production environments, it may be suitable for real-world use.
+Separate [Google protocol measurements](plots/google-data.txt) are also available.
 
 ### Benchmarks (Per-Request Latency)
 
-The following table compares the latency per request when processing 5,000 requests, either serially or in batches of 128.
+These earlier measurements compare per-request latency across implementations,
+protocol versions and batch sizes for a workload of 5,000 requests.
 
 | Codebase   | Batch Size | Version       | Signature | Per Request (μs) |
 |------------|-----------:|---------------|-----------|-----------------:|
 | Google C++ |          1 | Google        | tweetnacl |              675 |
 | Google C++ |          1 | Google        | stubbed   |              1.8 |
-|------------|-----------:|---------------|-----------|-----------------:|
 | Clojure    |          1 | Google        | native    |             26.6 |
 | Clojure    |          1 | Google        | stubbed   |              4.3 |
-|------------|-----------:|---------------|-----------|-----------------:|
 | Clojure    |          1 | IETF Draft 15 | native    |             31.7 |
 | Clojure    |          1 | IETF Draft 15 | stubbed   |              9.2 |
-|------------|-----------:|---------------|-----------|-----------------:|
 | Clojure    |        128 | IETF Draft 15 | native    |              4.4 |
 | Clojure    |        128 | IETF Draft 15 | stubbed   |              4.2 |
-|------------|-----------:|---------------|-----------|-----------------:|
 | Clojure    |       1024 | random, mixed | native    |              7.7 |
 | Clojure    |       1024 | random, mixed | stubbed   |              7.6 |
 
-to reproduce these results, run `clj -X:load-test`
+Run the [Clojure latency benchmarks](bench/load_test/core.clj) with `clojure -X:load-test`.
 
 ```
 Running with BouncyCastle ED25519 signatures

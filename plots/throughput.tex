@@ -1,4 +1,4 @@
-\documentclass{standalone}
+\documentclass[border=5pt]{standalone}
 
 \usepackage[charter]{mathdesign}
 \usepackage{XCharter}
@@ -23,82 +23,70 @@
 
 \pgfplotsset{
   throughput/.style={
-    %xmin=0.6021, xmax=3.3010,
-    %xmin=0.3010, xmax=3.3010,
+    enlarge x limits=0.025,
     xtick=data,
     xticklabels from table={data/m2-1core.txt}{batch-size},
-    xticklabel style={rotate=45, anchor=east, yshift=-1em},
+    xticklabel style={font=\small},
     %
-    ymin=0, ymax=300,
+    ymin=0, ymax=350,
     ytick distance=50,  % major ticks every 50k
-    minor y tick num=4, % minor ticks every 10k
     %
     ymajorgrids=true,
-    yminorgrids=true,
-    major grid style={black, thin},
-    minor grid style={gray, very thin},
+    major grid style={gray!45, thin},
     %
-    height=2.16in, width=3.5in, scale only axis,
+    height=2.4in, width=4in, scale only axis,
     %
     legend style={draw=none, fill=none,},
     legend cell align={left},
+    reverse legend,
     %
-    set layers=axis on top, % to make 'axis foreground' layer
-    %
-    axis background/.style={fill=white},
+    axis on top=false,
   },
 }
 
-\newcommand{\drawcurve}[3]{ %% 1 = nn-file, 2 = legend, 3 = color
-  
-  \addplot[draw=#3,ultra thick] table[x=log-batch-size, y expr=\thisrow{mean}/1000] {#1};
-  \addlegendentry{#2};
-
-%%   %% show the description in a text box
-%%   \begin{pgfonlayer}{axis foreground}
-%%     \node [
-%%       rectangle,
-%%       anchor=south east,
-%%       inner sep=0.5em, outer sep=0.5em, align=center,
-%%       draw=gray!50, fill=gray!12]
-%%     at (rel axis cs:1.0,0.0)
-%%     {#2};
-%%   \end{pgfonlayer}
-
+\newcommand{\drawcurve}[3]{ %% 1 = data file, 2 = legend, 3 = plot style
+  \addplot[#3,ultra thick] table[x=log-batch-size, y expr=\thisrow{mean}/1000] {#1};
+  \addlegendentry{#2}
 }
 
 
 
 \begin{document}
+\pagecolor{white}
 
 \begin{tikzpicture}
 
   \begin{axis}[
       throughput,
-      xlabel={Batch Size},
-      ylabel={1,000 Responses / sec},
+      xlabel={Requests per batch},
+      ylabel={Replies per second (thousands)},
       right-legend,
     ]
 
     \drawcurve
         {data/graviton-1core.txt}
-        {graviton, 1 core}
+        {Graviton2, 1 worker}
         {nu-gold}
         
     \drawcurve
         {data/m2-1core.txt}
-        {M2, 1 core}
+        {M2, 1 worker}
         {nu-blue}
         
     \drawcurve
         {data/m2-2core.txt}
-        {M2, 2 core}
+        {M2, 2 workers}
         {nu-green}
         
     \drawcurve
         {data/m2-4core.txt}
-        {M2, 4 cores}
+        {M2, 4 workers}
         {nu-red}
+
+    \drawcurve
+        {data/m5-4core.txt}
+        {M5, 4 workers}
+        {color2,mark=*,mark size=1.4pt}
 
   \end{axis}
 
