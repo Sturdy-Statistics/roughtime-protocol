@@ -72,8 +72,9 @@
     (when-not (and (bytes? path) (zero? (mod (alength ^bytes path) size))
                    (<= (alength ^bytes path) (* 32 size)))
       (invalid! ["PATH"] (str "must contain at most 32 whole " size "-byte hashes")))
-    (when-not (zero? (bit-shift-right index (quot (alength ^bytes path) size)))
-      (invalid! ["INDX"] "is out of range for PATH"))))
+    (let [depth (quot (alength ^bytes path) size)]
+      (when-not (and (<= 0 index) (< index (bit-shift-left 1 depth)))
+        (invalid! ["INDX"] "is out of range for PATH")))))
 
 (defn validate!
   "Check the wire layout of an exchange and return the version to verify."
