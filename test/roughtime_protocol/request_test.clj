@@ -22,6 +22,7 @@
           out   (rq/parse-request pkt {:min-size-bytes 1000})]
       (is (= 32 (alength ^bytes (:nonce out))))
       (is (= [1 2] (:client-vers out)))
+      (is (= 1 (:version out)) "Ignore unknown version 2 and select RFC v1")
       (is (>= (:message-len out) 1000)))))
 
 (defn- padded-request
@@ -98,6 +99,23 @@
           pkt   (packet/encode-packet msg)]
       ;; should default to 0x8000000c
       (is (= fiducial-version (:version (rq/parse-request pkt)))))))
+
+(deftest rfc-version-offer-limits
+  ;; Build the VER field directly so the client cannot normalize a bad offer.
+  (let [parse (fn [offers]
+                (rq/parse-request (padded-request {"NONC" (byte-array 32)
+                                                   "TYPE" rq/REQUEST-TYPE
+                                                   "VER" (e/u32-list->bytes offers)})))]
+    (let [offers (vec (range 1 33))
+          parsed (parse offers)]
+      (is (= offers (:client-vers parsed)) "All 32 entries survive decoding")
+      (is (= 1 (:version parsed)) "Select v1 alongside 31 unknown versions"))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"VER must contain 1\.\.32"
+                          (parse (range 1 34))))
+    (doseq [offers [[1 1] [1 2 2] [2 1] [0x8000000c 1]]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"VER must be strictly ascending"
+                            (parse offers))
+          (str "Reject duplicate or descending entries in " offers)))))
 
 (deftest distinct-version-offers-in-drafts-10-and-11
   (let [parse (fn [offers]

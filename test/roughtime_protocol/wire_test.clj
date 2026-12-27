@@ -62,6 +62,46 @@
         (is (= :ok (client/validate-response exchange)))
         (is (= config/fiducial-version (:response-version (client/process-time exchange))))))))
 
+(defn- check-negotiated-reply [exchange offers expected]
+  (is (= offers (get-in exchange [:request "VER"])))
+  ;; A correctly signed fallback also validates. Check what was actually signed
+  ;; and what the client reports after verification.
+  (when (is (= :ok (client/validate-response exchange)))
+    (let [srep (get-in exchange [:parsed "SREP"])
+          versions (srep "VERS")]
+      (is (= expected (srep "VER")))
+      (is (= expected (:response-version (client/process-time exchange))))
+      (is (<= 1 (count versions) 32))
+      (is (apply < versions))
+      (is (some #{(srep "VER")} versions))
+      (when (= 1 (srep "VER"))
+        (is (not-any? zero? versions) "RFC VERS excludes the internal Google ID")))))
+
+(deftest signed-version-negotiation
+  ;; Use explicit wire IDs. RFC v1 is preferred even though it sorts first.
+  (doseq [[offers expected] [[[1] 1]
+                             [[0x8000000c] 0x8000000c]
+                             [[1 0x8000000c] 1]
+                             [[1 2] 1]
+                             [[2 0x8000000c] 0x8000000c]]]
+    (testing (str "offered " (mapv u/long->hex offers))
+      (let [packet (request/make-request {:ver offers})]
+        (is (= expected (:version (request/parse-request packet))))
+        (check-negotiated-reply (client/response->exchange (respond packet)) offers expected)))))
+
+(deftest joint-offer-to-draft-only-server
+  (let [offers [1 0x8000000c]
+        packet (request/make-request {:ver offers})
+        ;; Restrict only the server. The client constructs and verifies the
+        ;; exchange with its normal set of supported versions.
+        reply (with-redefs [config/supported-versions [0x8000000c]
+                            config/supported-versions-set #{0x8000000c}]
+                (is (= 0x8000000c (:version (request/parse-request packet))))
+                (respond packet))
+        exchange (client/response->exchange reply)]
+    (check-negotiated-reply exchange offers 0x8000000c)
+    (is (= [0x8000000c] (get-in exchange [:parsed "SREP" "VERS"])))))
+
 (deftest request-framing-follows-the-negotiated-format
   (let [packet (request/make-request {:ver config/supported-versions})]
     (is (= (alength packet) (:packet-len (packet/decode-packet packet))))
