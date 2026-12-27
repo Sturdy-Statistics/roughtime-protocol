@@ -16,20 +16,9 @@
 
 (defn- wrap-response
   [^bytes request-bytes ^bytes response-bytes ^bytes lt-pub]
-  (let [resp (-> response-bytes
-                 (packet/decode-packet {:min-size-bytes 0})
-                 :message
-                 tlv/decode-rt-message-recursive)
-        req  (-> request-bytes
-                 (packet/decode-packet {:min-size-bytes 0})
-                 :message
-                 tlv/decode-rt-message-recursive)]
-    {:parsed        resp
-     :resp-bytes    {:bytes response-bytes}
-     :request       req
-     :request-bytes request-bytes
-     :server-map    {:public-key (u/bytes->b64 lt-pub)}
-     :now           nil}))
+  (c/response->exchange {:request-bytes request-bytes
+                         :response-bytes {:bytes response-bytes}
+                         :server-map {:public-key (u/bytes->b64 lt-pub)}}))
 
 (defn pprint-packet
   [^bytes packet-bytes]
@@ -37,7 +26,7 @@
    (-> packet-bytes
        (packet/decode-packet {:min-size-bytes 0})
        :message
-       tlv/decode-rt-message-recursive
+       (tlv/decode-rt-message-recursive :request)
        tlv/print-rt-message-recursive)))
 
 ;;; Core Assertion Logic
@@ -56,7 +45,7 @@
       (is (= version expected-ver-val) "Header version field mismatch"))
 
     (testing "Request Payload (TLV)"
-      (let [decoded-req (tlv/decode-rt-message-recursive message)
+      (let [decoded-req (tlv/decode-rt-message-recursive message :request)
             srv-found   (get decoded-req "SRV")
             srv-expected (srv/srv-value lt-pub)]
         (when srv-found

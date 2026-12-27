@@ -48,9 +48,8 @@
      :message message
      :message-len message-len}))
 
-(defn make-request-msg
-  "Constructs a valid TLV request.
-   Uses protocol-appropriate nonce lengths and padding tags."
+(defn- build-request
+  "Choose a single version for both the message layout and framing."
   [{:keys [ver nonce public-key msg-size]
     :or {ver      [fiducial-version]
          msg-size 1024}}]
@@ -90,7 +89,12 @@
 
         pad-len   (max 0 (- msg-size (alength ^bytes temp-msg)))]
 
-    (tlv/encode-rt-message (assoc base-msg pad-tag (byte-array pad-len)))))
+    [chosen-ver (tlv/encode-rt-message (assoc base-msg pad-tag (byte-array pad-len)))]))
+
+(defn make-request-msg
+  "Construct a TLV request with version-specific nonce length and padding."
+  ^bytes [opts]
+  (second (build-request opts)))
 
 (defn make-request
   "Build a RoughTime request which may be sent to a server.
@@ -101,7 +105,7 @@
    Accepts the options
 
      * ver: nil or Seq[Integer]
-         Version numbers of the protocol.  nil for Google protocol.
+         Version numbers of the protocol.  Use [0] for Google.
          Defaults to `config/fiducial-version`.
 
      * nonce: byte[]
@@ -122,10 +126,7 @@
 
    Returns request packet as a byte[]."
   ^bytes [opts]
-  (let [msg (make-request-msg opts)
-        ver (some-> opts :ver first)]
-    (if (and ver (or (= 0 ver) (= 0x80000000 ver)))
-      ;; google returns a bare message
+  (let [[version msg] (build-request opts)]
+    (if (zero? version)
       msg
-      ;; else, return a packet
       (packet/encode-packet msg))))

@@ -3,9 +3,7 @@
    [clojure.test :refer [deftest is testing are]]
    [clojure.edn :as edn]
    [roughtime-protocol.util :as u]
-   [roughtime-protocol.tlv :as tlv]
    [roughtime-protocol.merkle :as m]
-   [roughtime-protocol.packet :as packet]
    [roughtime-protocol.client :as c]))
 
 (set! *warn-on-reflection* true)
@@ -13,22 +11,10 @@
 ;; Helpers
 
 (defn- wrap-response
-  "Wraps a specific reply from a batch for the validator."
   [^bytes request-bytes ^bytes response-bytes ^bytes lt-pub]
-  (let [resp (-> response-bytes
-                 (packet/decode-packet {:min-size-bytes 0})
-                 :message
-                 tlv/decode-rt-message-recursive)
-        req  (-> request-bytes
-                 (packet/decode-packet {:min-size-bytes 0})
-                 :message
-                 tlv/decode-rt-message-recursive)]
-    {:parsed        resp
-     :resp-bytes    {:bytes response-bytes}
-     :request       req
-     :request-bytes request-bytes
-     :server-map    {:public-key (u/bytes->b64 lt-pub)}
-     :now           nil}))
+  (c/response->exchange {:request-bytes request-bytes
+                         :response-bytes {:bytes response-bytes}
+                         :server-map {:public-key (u/bytes->b64 lt-pub)}}))
 
 (defn- reconstruct-root-wrong
   [exchange]

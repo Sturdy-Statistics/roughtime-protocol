@@ -41,6 +41,12 @@ in the batch. Other versions keep their original positions in the result.
 IETF draft 00 is unversioned and has no separate implementation.
 Drafts 05 and 07 are disabled.
 
+`client/response->exchange` decodes a request's `VER` as a vector, even for
+a single offer. Google requests omit it. The response's `VER` is a single
+number and `VERS` is the server's list. When decoding messages directly,
+use `(tlv/decode-rt-message-recursive message :request)` for requests.
+The one-argument form decodes responses.
+
 The implementation has been tested against external test vectors for the following versions:
 
 - **Version 0 (Google)** — Cloudflare test vectors

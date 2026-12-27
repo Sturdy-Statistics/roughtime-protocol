@@ -34,7 +34,7 @@
         req  (-> request-bytes
                  (packet/decode-packet {:min-size-bytes 0})
                  :message
-                 tlv/decode-rt-message-recursive)]
+                 (tlv/decode-rt-message-recursive :request))]
     {:parsed        resp
      :resp-bytes    response-bytes
      :request       req

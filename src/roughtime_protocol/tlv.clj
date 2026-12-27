@@ -139,17 +139,22 @@
   "tags which contain nested TLV messages"
   #{"SREP" "CERT" "DELE"})
 
+(def ^:private request-decoders
+  (assoc decoders "VER" e/bytes->u32-list))
+
 (defn decode-rt-message-recursive
-  "takes a partially-decoded message from `decode-rt-message` and fully
-  decodes it.  translates values into clojure objects, including
-  nested TLV messages. Unknown tags retain their original keys and bytes."
-  [msg]
-  (into {}
-        (for [[k v] msg
-              :let [decoded ((get decoders k identity) v)]]
-          [k (if (recursive-tags k)
-               (decode-rt-message-recursive decoded)
-               decoded)])))
+  "Decode fields and nested messages, preserving unknown tags as bytes.
+  Pass :request to decode the top-level VER as a vector of offers.
+  Response VER is a single uint32, including inside SREP."
+  ([msg] (decode-rt-message-recursive msg :response))
+  ([msg role]
+   (let [fields (case role :request request-decoders :response decoders)]
+     (into {}
+           (for [[k v] msg
+                 :let [decoded ((get fields k identity) v)]]
+             [k (if (recursive-tags k)
+                  (decode-rt-message-recursive decoded)
+                  decoded)])))))
 
 (defn- uint->int-or-hex
   [x]
@@ -175,14 +180,14 @@
   {"PAD"    pretty-pad
    "PADxff" pretty-pad
    "ZZZZ"   pretty-pad
-   "VER"    uint->int-or-hex
+   "VER"    #(if (sequential? %) (mapv uint->int-or-hex %) (uint->int-or-hex %))
    "RADI"   identity
    "TYPE"   identity
    "INDX"   identity
    "MIDP"   identity ;; todo: time formatter
    "MINT"   identity ;; todo: time formatter
    "MAXT"   identity ;; todo: time formatter
-   "VERS"   #(map uint->int-or-hex %)})
+   "VERS"   #(mapv uint->int-or-hex %)})
 
 (defn print-rt-message-recursive
   "print a decoded message in human-readable form.  this operates on a
