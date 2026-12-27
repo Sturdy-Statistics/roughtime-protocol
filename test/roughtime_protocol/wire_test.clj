@@ -58,7 +58,8 @@
                (get (tlv/print-rt-message-recursive (:request exchange)) "VER")))
         (is (= config/fiducial-version (get srep "VER")))
         (is (= config/supported-versions (get srep "VERS")))
-        (is (= :ok (client/validate-response exchange)))))))
+        (is (= :ok (client/validate-response exchange)))
+        (is (= config/fiducial-version (:response-version (client/process-time exchange))))))))
 
 (deftest request-framing-follows-the-negotiated-format
   (let [packet (request/make-request {:ver config/supported-versions})]

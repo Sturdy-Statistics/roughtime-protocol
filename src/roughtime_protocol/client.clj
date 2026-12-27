@@ -157,14 +157,15 @@
     :ok))
 
 (defn process-time
-  "Report whole Unix seconds, plus the precise Unix midpoint and radius
-   in microseconds for interval comparisons."
+  "Report the reply's wire version, whole Unix seconds and the precise
+   midpoint and radius in microseconds. Call validate-response first."
   [exchange]
   (let [version (fields/version (:parsed exchange))
         {:keys [maxt midp]} (get-timestamps exchange version)
         midp-seconds (time/micros->seconds midp)
         local-time (:now exchange)]
-    {:skew (long (- local-time midp-seconds))
+    {:response-version version
+     :skew (long (- local-time midp-seconds))
      :online-key-expires-in (time/format-duration (quot (- maxt midp) time/micros-per-second))
      :maxt (time/micros->seconds maxt)
      :midp midp-seconds

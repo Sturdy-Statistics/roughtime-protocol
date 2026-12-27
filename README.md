@@ -84,6 +84,9 @@ the client accepts a [fallback](https://datatracker.ietf.org/doc/html/draft-ietf
 only when it supports the returned version and all other checks pass.
 Earlier response formats have no signed list to compare.
 
+`client/process-time` returns the selected wire number as `:response-version`
+(`0` for Google). This reflects the reply even if the server used a fallback.
+
 The implementation has been tested against external test vectors for the following versions:
 
 - **Version 0 (Google)** — Cloudflare test vectors
