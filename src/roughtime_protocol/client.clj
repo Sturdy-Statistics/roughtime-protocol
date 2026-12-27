@@ -14,13 +14,26 @@
 
 (set! *warn-on-reflection* true)
 
+(defn parse-server-key
+  "Decode a Base64 Ed25519 server key. Return the raw bytes for SRV and
+   the public key for delegation verification, or throw ExceptionInfo."
+  [s]
+  (when-not (string? s)
+    (throw (ex-info "Expected a Base64 string for :public-key" {:field :public-key})))
+  (try
+    (let [raw (util/b64->bytes s)]
+      {:raw raw :key (sign/raw-pub32->public-key raw)})
+    (catch IllegalArgumentException ex
+      (throw (ex-info "Invalid :public-key. Expected a Base64-encoded Ed25519 key (32 bytes)."
+                      {:field :public-key} ex)))))
+
 (defn build-request-packet
   "Build a request for the server's :version-no and base64 :public-key.
    Omit :msg-size to use the request builder's default message length.
    Pass nil for nonce to generate one of the required length."
   ^bytes [{:keys [public-key version-no msg-size]} ^bytes nonce]
   (request/make-request
-   (cond-> {:public-key (util/b64->bytes public-key)
+   (cond-> {:public-key (:raw (parse-server-key public-key))
             :ver [version-no]
             :nonce nonce}
      (some? msg-size) (assoc :msg-size msg-size))))
@@ -68,14 +81,15 @@
      :dele-bytes (get (tlv/decode-rt-message (get message "CERT")) "DELE")}))
 
 (defn- get-public-keys
-  [exchange]
-  (let [online-pub  (-> (get-in exchange [:parsed "CERT" "DELE" "PUBK"])
-                        sign/raw-pub32->public-key)
-        lt-pub      (-> (get-in exchange [:server-map :public-key])
-                        util/b64->bytes
-                        sign/raw-pub32->public-key)]
-    {:online-pub online-pub
-     :lt-pub lt-pub}))
+  [{:keys [parsed server-map]}]
+  (let [path ["CERT" "DELE" "PUBK"]]
+    {:lt-pub (:key (parse-server-key (:public-key server-map)))
+     :online-pub
+     (try
+       (sign/raw-pub32->public-key (get-in parsed path))
+       (catch IllegalArgumentException ex
+         (throw (ex-info "CERT.DELE.PUBK is an invalid Ed25519 public key"
+                         {:field "PUBK" :path path} ex))))}))
 
 (defn- get-timestamps
   "Return all three signed timestamps in Unix microseconds."

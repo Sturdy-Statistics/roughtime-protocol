@@ -100,6 +100,16 @@
     (catch clojure.lang.ExceptionInfo ex
       (or (:field (ex-data ex)) (ex-message ex)))))
 
+(deftest invalid-server-keys
+  (let [reply (respond (request/make-request {:ver [0]}))]
+    (doseq [pin [nil 42 "not base64!" "AA==" (u/bytes->b64 (byte-array 32))]]
+      (testing (str "invalid server key " (pr-str pin))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"public-key"
+                              (client/build-request-packet {:version-no 0 :public-key pin} nil)))
+        (is (= :public-key (result (assoc-in reply [:server-map :public-key] pin))))))
+    (let [other (:b64 (sign/format-public-key (.getPublic (sign/gen-ed25519-kp))))]
+      (is (= "Invalid delegation signature" (result (assoc-in reply [:server-map :public-key] other)))))))
+
 (deftest typed-version-selection
   ;; Our server falls back to the typed format for these offers. Change only
   ;; the signed server list to simulate a peer that also supports draft 07.
@@ -210,6 +220,7 @@
       (doseq [[path value] [[["SIG"] (byte-array 60)]
                             [["CERT" "SIG"] (byte-array 68)]
                             [["CERT" "DELE" "PUBK"] (byte-array 28)]
+                            [["CERT" "DELE" "PUBK"] (byte-array 32)]
                             [["SREP" "ROOT"] (byte-array 64)]
                             [["SREP" "MIDP"] (byte-array 4)]
                             [["SREP" "RADI"] (byte-array 8)]

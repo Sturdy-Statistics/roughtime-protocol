@@ -288,9 +288,11 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
 ### Make a request
 
 `client/make-request` sends a UDP request using a server map with
-`:addresses`, `:version-no` and a base64 `:public-key`. To build the same
-packet locally, call `(client/build-request-packet server nil)`. Passing
-`nil` generates a fresh nonce.
+`:addresses`, `:version-no` and a Base64-encoded Ed25519 `:public-key`.
+To build the same packet locally, call `(client/build-request-packet server nil)`.
+Passing `nil` generates a fresh nonce. Both functions check the server key
+when building the packet. To check a key separately, call `(client/parse-server-key key)`.
+An invalid key raises `ExceptionInfo` with `:field :public-key`.
 
 The optional `:msg-size` in the server map sets the padded message length.
 Omitting it gives a 1,024-byte message. Google sends those 1,024 bytes

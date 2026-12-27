@@ -5,8 +5,7 @@
             [roughtime-protocol.packet :as packet]
             [roughtime-protocol.request :as request]
             [roughtime-protocol.server :as server]
-            [roughtime-protocol.sign :as sign]
-            [roughtime-protocol.util :as u]))
+            [roughtime-protocol.sign :as sign]))
 
 (set! *warn-on-reflection* true)
 
@@ -39,7 +38,7 @@
               (is (bytes? (replies i))))))))))
 
 (deftest client-request-sizes
-  (let [key (u/bytes->b64 (byte-array 32))
+  (let [key (:b64 (sign/format-public-key (.getPublic (sign/gen-ed25519-kp))))
         sizes (fn [server]
                 (let [req (client/build-request-packet (assoc server :public-key key) nil)]
                   [(:message-len (request/parse-request req)) (alength req)]))]
