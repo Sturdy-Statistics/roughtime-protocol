@@ -71,6 +71,21 @@
 (defn- delegation [certificate]
   (-> certificate tlv/decode-rt-message (get "DELE") tlv/decode-rt-message))
 
+(deftest common-signing-window
+  (let [lt (sign/gen-ed25519-kp)]
+    ;; Mint one-second delegations at and just before a UTC day boundary.
+    (doseq [[start end] [[86400000000 86401000000]
+                         [86399999999 86400000000]]]
+      (let [certs (at-micros start #(server/mint-new-certificate-map
+                                     (.getPrivate lt) {:expires-in-seconds 1}))
+            windows (for [v config/supported-versions
+                          :let [dele (delegation (get certs v))]]
+                      (mapv #(time/timestamp->micros v (e/uint64-le->bigint (get dele %)))
+                            ["MINT" "MAXT"]))]
+        (is (= [start end] (:validity-micros certs)))
+        (is (= [(apply max (map first windows)) (apply min (map second windows))]
+               (:validity-micros certs)))))))
+
 (deftest eight-day-delegation
   (let [lt (sign/gen-ed25519-kp)
         certs (at-micros 0
@@ -97,8 +112,11 @@
                                  (.getPrivate lt) {:expires-in-seconds 1}))
         pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))
         req (request/make-request {:ver [0x80000002]})
+        ;; Build replies on both sides of this delegation's boundaries for
+        ;; client verification, independently of the server's signing policy.
+        fixture {:request-bytes req :cert-map (dissoc certs :validity-micros)}
         exchange (fn [us]
-                   (let [reply (at-micros us #(server/respond {:request-bytes req :cert-map certs}))]
+                   (let [reply (at-micros us #(server/respond fixture))]
                      (client/response->exchange
                       {:request-bytes req :response-bytes {:bytes reply}
                        :server-map {:public-key pub}})))]
@@ -112,9 +130,8 @@
   (let [start 1700000000123456
         end   1700000001000000
         lt (sign/gen-ed25519-kp)
-        certs (assoc (at-micros start #(server/mint-new-certificate-map
-                                        (.getPrivate lt) {:expires-in-seconds 1}))
-                     :validity-micros [start end])
+        certs (at-micros start #(server/mint-new-certificate-map
+                                 (.getPrivate lt) {:expires-in-seconds 1}))
         packet (request/make-request {:ver [0x80000008]})
         single #(server/respond {:request-bytes packet :cert-map certs})
         batch #(server/batch-respond [packet packet] certs)]
@@ -123,7 +140,7 @@
       (is (every? bytes? (at-micros us batch))))
     (let [calls (atom 0)]
       (with-redefs [sig/sign-srep (fn [& _] (swap! calls inc) (byte-array 64))]
-        (doseq [us [(dec start) end (inc end)]]
+        (doseq [us [(dec start) end (inc end) (+ end time/micros-per-second)]]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"outside the signing window"
                                 (at-micros us single)))
           (is (= [nil nil] (at-micros us batch))))

@@ -26,6 +26,7 @@
   different versions of the protocol.  Returns a map with keys
     `:online-prv!!` ↦ online private key
     `:srv` ↦ 32-byte identifier of the long-term public key
+    `:validity-micros` ↦ common signing window [start, end) in Unix microseconds
     {every supported version} ↦ DELE cert compatible with that version"
   [^PrivateKey lt-prv!! & {:keys [expires-in-seconds]
                            :or {expires-in-seconds 3600}}]
@@ -41,6 +42,9 @@
         unix   (issue 0x80000008)
         modern (issue 0x8000000c)]
     (into {:online-prv!! (.getPrivate online-key)
+           ;; Google and MJD preserve the latest start. Whole-second drafts
+           ;; round down MAXT and therefore set the earliest deadline.
+           :validity-micros [start (* time/micros-per-second (time/micros->seconds end))]
            :srv (-> lt-prv!! sign/private-key->public-key sign/public-key->raw-pub32 srv/srv-value)}
           (for [v config/supported-versions]
             [v (case (time/timestamp-format v)

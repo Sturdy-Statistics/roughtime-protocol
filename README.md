@@ -176,7 +176,7 @@ The example iterates across all supported protocol versions.
       public-key (sign/public-key->raw-pub32 lt-pub)
 
       ;; mint a new certificate (done by server on some cadence)
-      ;; NB: this is a map: version ↦ CERT bytes
+      ;; Includes the signing key, server ID, signing window and CERT bytes per version
       cert-map   (server/mint-new-certificate-map lt-prv!!)]
 
   ;; loop over all versions
@@ -397,6 +397,16 @@ since midnight into the lower 40 bits. [Draft 08](https://datatracker.ietf.org/d
 and later use Unix seconds. All three formats are little-endian.
 
 The server adds the certificate lifetime before encoding the timestamps.
+`server/mint-new-certificate-map` returns the common signing window as
+`:validity-micros`, a pair of Unix microsecond timestamps. Signing can
+begin at the exact mint time and stops at the earliest encoded expiration.
+Drafts 08 and later round that expiration down to a whole second.
+
+`server/respond` and `server/batch-respond` check the window when sampling
+the midpoint. Outside it, a single request raises `ExceptionInfo` and a
+batch leaves the affected replies `nil`. If you assemble a certificate map
+yourself, include `:validity-micros` to enable this check.
+
 For explicit inputs, `srep/srep-bytes` takes `:midp` in Unix seconds for IETF
 and Unix microseconds for Google. Use `:mint-micros` and `:maxt-micros` in
 `cert/make-certificate` for Unix microseconds across versions.
