@@ -19,13 +19,16 @@
   [^bytes request-bytes ;; packet or message (Google & IETF v0)
    & [{:keys [min-size-bytes]
        :or {min-size-bytes 1024}}]]
-  (let [{:keys [message-len message]}
+  (let [{:keys [packet-len message-len message]}
         (packet/decode-packet request-bytes {:min-size-bytes min-size-bytes})
 
         vrs-bytes (get message "VER")
         nc        (get message "NONC")
         tp        (get message "TYPE")
 
+        ;; Only bare legacy messages can omit VER.
+        _ (when (and packet-len (nil? vrs-bytes))
+            (throw (ex-info "Missing VER in IETF request" {})))
         {:keys [client-vers chosen-ver]}
         (compat/validate-and-return-vers vrs-bytes)]
 

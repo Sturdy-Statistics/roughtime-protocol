@@ -24,35 +24,45 @@
       (is (= [1 2] (:client-vers out)))
       (is (>= (:message-len out) 1000)))))
 
+(defn- padded-request
+  "Pad the message to 1024 bytes so the default size checks pass."
+  ^bytes [fields]
+  (let [base (tlv/encode-rt-message (assoc fields "ZZZZ" (byte-array 0)))
+        pad  (byte-array (- 1024 (alength base)))]
+    (packet/encode-packet (tlv/encode-rt-message (assoc fields "ZZZZ" pad)))))
+
 (deftest parse-errors
-  (testing "missing NONC"
-    (let [pkt (tlv/encode-rt-message {"VER" (e/long->uint32-le 1)})]
-      (is (thrown? clojure.lang.ExceptionInfo (rq/parse-request pkt {})))))
+  (let [valid {"NONC" (byte-array 32)
+               "VER"  (e/u32-list->bytes [fiducial-version])
+               "TYPE" rq/REQUEST-TYPE}
+        with-versions #(assoc valid "VER" (e/u32-list->bytes %))]
+    (is (= fiducial-version (:version (rq/parse-request (padded-request valid)))))
+    (doseq [[label fields error]
+            [["missing nonce" (dissoc valid "NONC") #"Missing NONC"]
+             ;; TLV values are padded to a multiple of four bytes on encoding.
+             ["short nonce" (assoc valid "NONC" (byte-array 28)) #"NONC has incorrect length"]
+             ["long nonce" (assoc valid "NONC" (byte-array 64)) #"NONC has incorrect length"]
+             ["missing version" (dissoc valid "VER") #"Missing VER"]
+             ["framed request with legacy nonce and no version"
+              {"NONC" (byte-array 64)} #"Missing VER"]
+             ["duplicate versions" (with-versions [fiducial-version fiducial-version])
+              #"VER must be strictly ascending"]
+             ["descending versions" (with-versions [fiducial-version 0x80000008])
+              #"VER must be strictly ascending"]
+             ["too many versions" (with-versions (range 0x80000001 0x80000022))
+              #"VER must contain 1..32"]
+             ["missing type" (dissoc valid "TYPE") #"TYPE must be 0 in a request"]
+             ["response type" (assoc valid "TYPE" (e/long->uint32-le 1))
+              #"TYPE must be 0 in a request"]]]
+      (testing label
+        (let [pkt (padded-request fields)]
+          (is (= 1036 (alength pkt)))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo error (rq/parse-request pkt))))))
 
-  (testing "bad NONC len"
-    (let [pkt (tlv/encode-rt-message {"NONC" (byte-array 63)
-                                      "VER" (e/long->uint32-le 1)})]
-      (is (thrown? clojure.lang.ExceptionInfo (rq/parse-request pkt {})))))
-
-  (testing "missing VER"
-    (let [pkt (tlv/encode-rt-message {"NONC" (byte-array 64)})]
-      (is (thrown? clojure.lang.ExceptionInfo (rq/parse-request pkt {})))))
-
-  (testing "VER not ascending / too many"
-    (let [nonce (byte-array 64)
-          vbad  (concat-bytes (mapv e/long->uint32-le [2 2 3]))]
-      (is (thrown? clojure.lang.ExceptionInfo
-                   (rq/parse-request (tlv/encode-rt-message {"NONC" nonce "VER" vbad}) {}))))
-    (let [nonce (byte-array 64)
-          many  (byte-array (apply concat (map e/long->uint32-le (range 33))))]
-      (is (thrown? clojure.lang.ExceptionInfo
-                   (rq/parse-request (tlv/encode-rt-message {"NONC" nonce "VER" many}) {})))))
-
-  (testing "min-size policy"
-    (let [pkt (tlv/encode-rt-message {"NONC" (byte-array 64)
-                                      "VER" (e/long->uint32-le 1)})]
-      (is (thrown? clojure.lang.ExceptionInfo
-                   (rq/parse-request pkt {:min-size-bytes 1024}))))))
+    (testing "min-size policy"
+      (let [pkt (packet/encode-packet (tlv/encode-rt-message valid))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"smaller than minimum size policy"
+                              (rq/parse-request pkt)))))))
 
 (deftest parse-legacy-google
   (testing "valid Google-style request (64-byte nonce, no VER/TYPE)"
@@ -91,9 +101,8 @@
     (let [g-tag (byte-array [(byte \P) (byte \A) (byte \D) (unchecked-byte 0xff)])
           nonce (byte-array 64)
           msg   (tlv/encode-rt-message {"NONC" nonce
-                                        g-tag (byte-array 900)})
-          pkt   (packet/encode-packet msg)
-          out   (rq/parse-request pkt {:min-size-bytes 0})]
+                                        g-tag (byte-array 944)})
+          out   (rq/parse-request msg)]
       (is (= 0 (:version out)))
 
       (let [k (->> (:message out)
@@ -104,18 +113,7 @@
         (is (= (bytes->hex-string g-tag) k)
             "Should correctly preserve the legacy padding tag")))))
 
-(deftest nonce-length-enforcement
-  (testing "IETF request with 64-byte nonce must fail"
-    (let [nonce (byte-array 64)
-          vers  (e/u32-list->bytes [fiducial-version])
-          msg   (tlv/encode-rt-message {"NONC" nonce "VER" vers "TYPE" (e/long->uint32-le 0)})]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"NONC has incorrect length"
-                            (rq/parse-request (packet/encode-packet msg)
-                                              {:min-size-bytes 0})))))
-
-  (testing "Google request with 32-byte nonce must fail"
-    (let [nonce (byte-array 32)
-          msg   (tlv/encode-rt-message {"NONC" nonce})]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"NONC has incorrect length"
-                            (rq/parse-request (packet/encode-packet msg)
-                                              {:min-size-bytes 0}))))))
+(deftest google-nonce-length-enforcement
+  (let [msg (tlv/encode-rt-message {"NONC" (byte-array 32) "PAD" (byte-array 976)})]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"NONC has incorrect length"
+                          (rq/parse-request msg)))))
