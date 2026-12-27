@@ -99,6 +99,22 @@
       ;; should default to 0x8000000c
       (is (= fiducial-version (:version (rq/parse-request pkt)))))))
 
+(deftest distinct-version-offers-in-drafts-10-and-11
+  (let [parse (fn [offers]
+                (rq/parse-request (padded-request {"NONC" (byte-array 32)
+                                                   "VER" (e/u32-list->bytes offers)})))]
+    (doseq [v [0x8000000a 0x8000000b]]
+      (testing (format "negotiated version 0x%08x" v)
+        (doseq [offers [[v v] [0x80000008 v 0x80000008] [0x800000ff v 0x800000ff]]]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"VER.*duplicate" (parse offers))
+              (str offers)))
+        (let [offers [v 0x80000008]
+              {:keys [version client-vers]} (parse offers)]
+          (is (= v version))
+          (is (= offers client-vers) "Unique offers may be out of order"))))
+    (testing "draft 09 retains its earlier behavior"
+      (is (= 0x80000009 (:version (parse [0x80000009 0x80000009])))))))
+
 (deftest padding-tag-interop
   (testing "Google requests can be padded with PAD\\xff"
     (let [g-tag (byte-array [(byte \P) (byte \A) (byte \D) (unchecked-byte 0xff)])

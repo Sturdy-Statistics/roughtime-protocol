@@ -156,13 +156,17 @@
       (throw (ex-info "Unknown VER tag" {:VER client-vers
                                          :chosen-ver chosen-ver}))
 
+      ;; Drafts 10 and 11 require unique offers in any order.
+      (and (#{0x8000000a 0x8000000b} chosen-ver)
+           (not (apply distinct? client-vers)))
+      (throw (ex-info "VER must not contain duplicate versions" {:VER client-vers}))
+
       ;; 0x8000000c requires VER sorted ASC and <= 32 values
       (= chosen-ver 0x8000000c)
       (when (validate-vers-helper client-vers)
         {:client-vers client-vers
          :chosen-ver chosen-ver})
 
-      ;; earlier versions don't place any constraints on VER
       :else
       {:client-vers client-vers
        :chosen-ver chosen-ver})))

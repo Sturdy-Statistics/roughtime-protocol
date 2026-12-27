@@ -134,6 +134,14 @@
            (mapv bytes? (server/batch-respond [google raw (packet/encode-packet google) ietf]
                                                certs))))))
 
+(deftest duplicate-version-offers-in-a-batch
+  (let [certs (server/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))
+        v10 0x8000000a
+        v11 0x8000000b
+        requests (mapv #(request/make-request {:ver %})
+                       [[v10] [v10 v10] [v10 v11 v10] [v11 v10]])]
+    (is (= [true false false true] (mapv bytes? (server/batch-respond requests certs))))))
+
 (deftest response-layout-by-version
   (doseq [v config/supported-versions]
     (testing (format "version 0x%08x" v)
