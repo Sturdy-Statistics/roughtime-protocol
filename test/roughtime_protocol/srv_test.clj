@@ -1,8 +1,16 @@
 (ns roughtime-protocol.srv-test
   (:require
-   [clojure.test            :refer [deftest is testing]]
-   [roughtime-protocol.util :as util]
-   [roughtime-protocol.srv  :as srv]))
+   [clojure.test :refer [deftest is testing]]
+   [roughtime-protocol.client :as client]
+   [roughtime-protocol.merkle :as merkle]
+   [roughtime-protocol.packet :as packet]
+   [roughtime-protocol.request :as request]
+   [roughtime-protocol.server :as server]
+   [roughtime-protocol.sig :as sig]
+   [roughtime-protocol.sign :as sign]
+   [roughtime-protocol.srv :as srv]
+   [roughtime-protocol.tlv :as tlv]
+   [roughtime-protocol.util :as util]))
 
 (set! *warn-on-reflection* true)
 
@@ -29,3 +37,89 @@
     (doseq [{:keys [name public-key-b64 srv-hex]} known-srv-values]
       (is (= srv-hex (check-srv-value public-key-b64))
           (str "failed for " name)))))
+
+(defn- identity-fixture []
+  (let [lt (sign/gen-ed25519-kp)]
+    {:public (sign/public-key->raw-pub32 (.getPublic lt))
+     :other (sign/public-key->raw-pub32 (.getPublic (sign/gen-ed25519-kp)))
+     :certs (server/mint-new-certificate-map (.getPrivate lt))}))
+
+(defn- with-srv [version value]
+  ;; Inject the wire value directly, including lengths the client never sends.
+  (let [msg (-> (request/make-request-msg {:ver [version]})
+                tlv/decode-rt-message
+                (assoc "SRV" value)
+                tlv/encode-rt-message)]
+    (if (zero? version) msg (packet/encode-packet msg))))
+
+(defn- check-reply [public req reply index]
+  (let [exchange (client/response->exchange
+                  {:request-bytes req :response-bytes {:bytes reply}
+                   :server-map {:public-key (util/bytes->b64 public)}})]
+    (is (= index (get-in exchange [:parsed "INDX"])))
+    (is (= :ok (client/validate-response exchange)))))
+
+(deftest identity-survives-online-key-renewal
+  ;; Use the default JCA provider as well as the library's Bouncy Castle keys.
+  (let [lt (.generateKeyPair (java.security.KeyPairGenerator/getInstance "Ed25519"))
+        public (sign/public-key->raw-pub32 (.getPublic lt))
+        expected (srv/srv-value public)
+        req (request/make-request {:public-key public})
+        issue #(server/mint-new-certificate-map (.getPrivate lt))
+        original (issue)
+        renewed (issue)]
+    (is (not= (:online-prv!! original) (:online-prv!! renewed)))
+    (doseq [certs [original renewed]]
+      (is (util/bytes= expected (:srv certs)))
+      (check-reply public req (server/respond {:request-bytes req :cert-map certs}) 0))))
+
+(deftest select-long-term-identity
+  (let [{:keys [public other certs]} (identity-fixture)
+        respond #(server/respond {:request-bytes % :cert-map certs})]
+    (is (util/bytes= (srv/srv-value public) (:srv certs)))
+    (doseq [v [0x8000000a 0x8000000b 0x8000000c]]
+      (testing (util/long->hex v)
+        (let [matching (request/make-request {:ver [v] :public-key public})
+              absent (request/make-request {:ver [v]})
+              unknown (request/make-request {:ver [v] :public-key other})]
+          (doseq [req [matching absent]]
+            (check-reply public req (respond req) 0))
+          (is (nil? (respond unknown)))
+          (is (nil? (server/respond {:request-bytes matching :cert-map (dissoc certs :srv)}))
+              "A supplied SRV cannot be matched without a cached identity")
+          (doseq [size [0 28 36]]
+            (is (nil? (respond (with-srv v (byte-array size)))))))))
+    (testing "earlier drafts treat SRV as an unknown extension"
+      (doseq [v [0 0x80000008 0x80000009]]
+        (let [req (with-srv v (byte-array 4))]
+          (check-reply public req (respond req) 0)
+          (check-reply public req (first (server/batch-respond [req] certs)) 0))))))
+
+(deftest mixed-identity-batches
+  (let [{:keys [public other certs]} (identity-fixture)]
+    (doseq [v [0x8000000a 0x8000000b 0x8000000c]]
+      (let [req #(request/make-request {:ver [v] :public-key %})
+            requests [(req other) (req public) (with-srv v (byte-array 4)) (req nil) (req other)]
+            parsed (mapv request/parse-request requests)]
+        (doseq [replies [(server/batch-respond requests certs)
+                         (server/batch-respond--single-version v parsed certs)]]
+          (is (= [false true false true false] (mapv bytes? replies)))
+          (doseq [[index pos] [[0 1] [1 3]]]
+            (check-reply public (requests pos) (replies pos) index)
+            (is (= 32 (alength ^bytes (get-in (packet/decode-packet (replies pos) {:min-size-bytes 0})
+                                               [:message "PATH"])))
+                "Only the two accepted requests contribute leaves")))))))
+
+(deftest rejected-requests-do-no-signing-work
+  (let [{:keys [other certs]} (identity-fixture)
+        wrong (request/make-request {:ver [0x80000009 0x8000000c] :public-key other})
+        requests [wrong (with-srv 0x8000000b (byte-array 0)) (with-srv 0x8000000a (byte-array 36))]
+        calls (atom [])
+        spy (fn [label f] (fn [& args] (swap! calls conj label) (apply f args)))]
+    (with-redefs [merkle/build-all (spy :tree merkle/build-all)
+                  sig/sign-srep (spy :signature sig/sign-srep)
+                  srv/srv-value (spy :rehash srv/srv-value)]
+      (is (nil? (server/respond {:request-bytes wrong :cert-map certs})))
+      (is (= [nil nil nil] (server/batch-respond requests certs
+                                                {:on-batch-error (fn [_ _] (swap! calls conj :error))})))
+      (is (empty? @calls)))))

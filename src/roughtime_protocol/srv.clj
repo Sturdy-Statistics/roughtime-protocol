@@ -1,6 +1,6 @@
 (ns roughtime-protocol.srv
   (:require
-   [roughtime-protocol.util :refer [sha512-bytes]]))
+   [roughtime-protocol.util :refer [bytes= sha512-bytes]]))
 
 (set! *warn-on-reflection* true)
 
@@ -10,3 +10,13 @@
   ^bytes [^bytes longterm-pubkey]
   (let [prefix (unchecked-byte 0xff)]
     (sha512-bytes 32 prefix longterm-pubkey)))
+
+(defn selected?
+  "A single identity can answer an unaddressed request. From draft 10
+  onward a supplied SRV must match the cached long-term key identifier."
+  [expected {:keys [version message]}]
+  (or (< version 0x8000000a)
+      (let [requested (get message "SRV")]
+        (or (nil? requested)
+            (and (bytes? requested) (= 32 (alength ^bytes requested))
+                 (bytes? expected) (bytes= expected requested))))))

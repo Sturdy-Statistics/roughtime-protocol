@@ -41,6 +41,19 @@ in the batch. Other versions keep their original positions in the result.
 IETF draft 00 is unversioned and has no separate implementation.
 Drafts 05 and 07 are disabled.
 
+### Server identity
+
+`server/mint-new-certificate-map` caches the long-term public key's 32-byte
+`SRV` value under `:srv`. Renewing the online key keeps that identity.
+For [draft 10](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-10#section-6.2)
+and later supported formats, this single-identity server accepts requests
+that omit `SRV` or match that value. A malformed or unmatched `SRV` yields
+`nil`, including when a manually assembled certificate map lacks `:srv`.
+Earlier versions ignore the tag. Batch replies retain their input positions,
+and only accepted requests contribute to the tree.
+
+### Client decoding
+
 `client/response->exchange` decodes a request's `VER` as a vector, even for
 a single offer. Google requests omit it. The response's `VER` is a single
 number and `VERS` is the server's list. When decoding messages directly,
@@ -292,9 +305,11 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
     :request-bytes - the full request (packet or message, depending on version).
     :cert-map - a map containing:
       - :online-prv!! ↦ online private key
+      - :srv ↦ 32-byte identifier of the long-term public key
       - {every supported version} ↦ DELE cert compatible with that version
 
-   Returns bytes on success; otherwise throws."
+   Returns bytes on success or nil for an unmatched or malformed SRV.
+   Other request validation errors throw."
   [{:keys [^bytes request-bytes
            cert-map]}]
   )
@@ -310,10 +325,11 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
     `request-batch` - vec of full request bytes (packet or message).
     :cert-map - a map containing:
       - :online-prv!! ↦ online private key
+      - :srv ↦ 32-byte identifier of the long-term public key
       - {every supported version} ↦ DELE cert compatible with that version
 
-   Returns a vector in request order. Invalid requests and drafts 01 and 02
-   receive nil. An optional :on-batch-error function receives the version
+   Returns a vector in request order. Invalid requests, SRV mismatches
+   and drafts 01 and 02 receive nil. An optional :on-batch-error function receives the version
    and exception if processing that version fails."
   [request-batch cert-map & {:keys [min-size-bytes on-batch-error]}]
   )

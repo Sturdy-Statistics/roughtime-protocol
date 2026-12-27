@@ -12,6 +12,7 @@
    [roughtime-protocol.cert :as cert]
 
    [roughtime-protocol.request :as rq]
+   [roughtime-protocol.srv :as srv]
    [roughtime-protocol.response :as rsp]
 
    [taoensso.truss :refer [have]])
@@ -24,6 +25,7 @@
   "Makes a new online keypair and mints DELE certificates compatible with
   different versions of the protocol.  Returns a map with keys
     `:online-prv!!` ↦ online private key
+    `:srv` ↦ 32-byte identifier of the long-term public key
     {every supported version} ↦ DELE cert compatible with that version"
   [^PrivateKey lt-prv!! & {:keys [expires-in-seconds]
                            :or {expires-in-seconds 3600}}]
@@ -38,7 +40,8 @@
         early  (issue 0x80000001)
         unix   (issue 0x80000008)
         modern (issue 0x8000000c)]
-    (into {:online-prv!! (.getPrivate online-key)}
+    (into {:online-prv!! (.getPrivate online-key)
+           :srv (-> lt-prv!! sign/private-key->public-key sign/public-key->raw-pub32 srv/srv-value)}
           (for [v config/supported-versions]
             [v (case (time/timestamp-format v)
                  :unix-micros google
@@ -56,64 +59,86 @@
     :request-bytes - the full request (packet or message, depending on version).
     :cert-map - a map containing:
       - `:online-prv!!` ↦ online private key
+      - `:srv` ↦ 32-byte identifier of the long-term public key
       - {every supported version} ↦ DELE cert compatible with that version
       - optional `:validity-micros` ↦ [inclusive start, exclusive end] in
         Unix microseconds, enforced when sampling the signed midpoint
 
-   Returns bytes on success; otherwise throws."
+   Returns nil for an unmatched or malformed SRV, bytes on success.
+   Other request validation errors throw."
   [{:keys [^bytes request-bytes
            cert-map
            ^long min-size-bytes]
     :or {min-size-bytes config/min-msg-size}}]
-  (let [{:keys [nonce version]}
+  (let [{:keys [nonce version] :as parsed}
         (rq/parse-request request-bytes {:min-size-bytes min-size-bytes})]
-    (rsp/response-bytes
-     {:request-packet request-bytes
-      :chosen-version version
-      :nonce nonce
-      :validity-micros (:validity-micros cert-map)
-      :online-prv (have some? (:online-prv!! cert-map))
-      :cert-bytes (have bytes? (get cert-map version))})))
+    (when (srv/selected? (:srv cert-map) parsed)
+      (rsp/response-bytes
+       {:request-packet request-bytes
+        :chosen-version version
+        :nonce nonce
+        :validity-micros (:validity-micros cert-map)
+        :online-prv (have some? (:online-prv!! cert-map))
+        :cert-bytes (have bytes? (get cert-map version))}))))
 
 ;; Each distinct NONC would require its own signed SREP in these drafts.
 (def ^:private single-request-versions #{0x80000001 0x80000002})
 
+(defn- sign-batch [version parsed-request-batch cert-map]
+  (let [leaves (mapv (fn [{:keys [nonce request-bytes]}]
+                       (compat/merkle-leaf-data version nonce request-bytes))
+                     parsed-request-batch)
+        {:keys [root paths]} (merkle/build-all leaves (compat/merkle-opts version))
+        srep-bytes (srep/srep-bytes root {:version version
+                                          :validity-micros (:validity-micros cert-map)})
+        cert-bytes (have bytes? (get cert-map version))
+        signature (sig/sign-srep srep-bytes (have some? (:online-prv!! cert-map)))]
+    (mapv (fn [i {:keys [request-bytes nonce]} path]
+            (rsp/response-bytes
+             {:request-packet (have bytes? request-bytes)
+              :chosen-version version
+              :nonce (have bytes? nonce)
+              :srep-bytes srep-bytes
+              :signature signature
+              :cert-bytes cert-bytes
+              :index i
+              :path path}))
+          (range (count parsed-request-batch)) parsed-request-batch paths)))
+
 (defn batch-respond--single-version
-  "Sign one group of parsed requests. Drafts 01 and 02 get a nil per input."
+  "Return a reply or nil per parsed request. Only matching requests
+  participate in the Merkle tree, with consecutive proof indices."
   [version parsed-request-batch cert-map]
   (when-not (every? #(= version (:version %)) parsed-request-batch)
     (throw (ex-info "Batched requests must have consistent version."
                     {:expected-versions version
                      :versions (mapv :version parsed-request-batch)})))
 
-  (if (contains? single-request-versions version)
-    (vec (repeat (count parsed-request-batch) nil))
-    (let [leaves (mapv (fn [{:keys [nonce request-bytes]}]
-                         (compat/merkle-leaf-data version nonce request-bytes))
-                       parsed-request-batch)
-          {:keys [root paths]} (merkle/build-all leaves (compat/merkle-opts version))
-          srep-bytes (srep/srep-bytes root {:version version
-                                            :validity-micros (:validity-micros cert-map)})
-          cert-bytes (have bytes? (get cert-map version))
-          signature (sig/sign-srep srep-bytes (have some? (:online-prv!! cert-map)))]
-      (mapv (fn [i {:keys [request-bytes nonce]} path]
-              (rsp/response-bytes
-               {:request-packet (have bytes? request-bytes)
-                :chosen-version version
-                :nonce (have bytes? nonce)
-                :srep-bytes srep-bytes
-                :signature signature
-                :cert-bytes cert-bytes
-                :index i
-                :path path}))
-            (range (count parsed-request-batch)) parsed-request-batch paths))))
+  (let [n (count parsed-request-batch)
+        selected? #(srv/selected? (:srv cert-map) %)]
+    (cond
+      (or (zero? n) (contains? single-request-versions version))
+      (vec (repeat n nil))
+
+      ;; Avoid building an index or copying a batch on the common path.
+      (every? selected? parsed-request-batch)
+      (sign-batch version parsed-request-batch cert-map)
+
+      :else
+      (let [slots (vec (keep-indexed (fn [i req] (when (selected? req) i)) parsed-request-batch))
+            empty-replies (vec (repeat n nil))]
+        (if (empty? slots)
+          empty-replies
+          (let [requests (mapv (vec parsed-request-batch) slots)
+                replies (sign-batch version requests cert-map)]
+            (reduce-kv (fn [out i pos] (assoc out pos (replies i))) empty-replies slots)))))))
 
 (defn batch-respond
   "Respond to a batch of request packets, preserving input order.
 
-   Invalid requests and requests negotiated as drafts 01 or 02 have nil
-   slots. Use respond for single requests that need those versions.
-  Each group checks the optional :validity-micros in cert-map independently.
+   Invalid requests, SRV mismatches and drafts 01 or 02 have nil slots.
+   Use respond for single requests that need those versions.
+   Each group checks the optional :validity-micros in cert-map independently.
 
    An unexpected failure leaves the affected version's slots nil and calls
    the optional :on-batch-error function with the version and exception."

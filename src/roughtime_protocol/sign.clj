@@ -8,6 +8,7 @@
    (java.security.spec PKCS8EncodedKeySpec X509EncodedKeySpec)
 
    (org.bouncycastle.jce.provider BouncyCastleProvider)
+   (org.bouncycastle.jcajce.interfaces EdDSAPrivateKey)
    (org.bouncycastle.crypto.util PrivateKeyFactory PublicKeyFactory)
    (org.bouncycastle.crypto.util PrivateKeyInfoFactory SubjectPublicKeyInfoFactory)
    (org.bouncycastle.crypto.params Ed25519PrivateKeyParameters Ed25519PublicKeyParameters)))
@@ -104,6 +105,15 @@
   (let [^KeyFactory kf (KeyFactory/getInstance "Ed25519" "BC")
         spec (PKCS8EncodedKeySpec. pkcs8-bytes)]
     (.generatePrivate kf spec)))
+
+(defn private-key->public-key
+  "Return the public key for an Ed25519 signing key. Imported JCA keys
+  from other providers can be read through the same PKCS#8 loader."
+  ^PublicKey [^PrivateKey sk]
+  (let [^EdDSAPrivateKey key (if (instance? EdDSAPrivateKey sk)
+                               sk
+                               (pkcs8->private-key (private-key->pkcs8 sk)))]
+    (.getPublicKey key)))
 
 ;;; Public Key persistence (X.509 / SPKI) format
 
