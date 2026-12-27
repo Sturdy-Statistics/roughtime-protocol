@@ -168,6 +168,7 @@
            ^bytes nonce
            ^bytes srep-bytes
            ^PrivateKey online-prv
+           validity-micros
            ^bytes cert-bytes
            ^Integer index
            ^bytes path
@@ -180,7 +181,8 @@
                              root (merkle/reconstruct-root
                                    {:leaf-data leaf :index index :path-bytes path}
                                    (compat/merkle-opts chosen-version))]
-                         (srep/srep-bytes root {:version chosen-version :nonce nonce})))
+                         (srep/srep-bytes root {:version chosen-version :nonce nonce
+                                                :validity-micros validity-micros})))
         signature  (or signature
                        (sig/sign-srep srep-bytes online-prv))
         common-args {:srep-bytes srep-bytes

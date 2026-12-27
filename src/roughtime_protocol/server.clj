@@ -57,6 +57,8 @@
     :cert-map - a map containing:
       - `:online-prv!!` ↦ online private key
       - {every supported version} ↦ DELE cert compatible with that version
+      - optional `:validity-micros` ↦ [inclusive start, exclusive end] in
+        Unix microseconds, enforced when sampling the signed midpoint
 
    Returns bytes on success; otherwise throws."
   [{:keys [^bytes request-bytes
@@ -69,6 +71,7 @@
      {:request-packet request-bytes
       :chosen-version version
       :nonce nonce
+      :validity-micros (:validity-micros cert-map)
       :online-prv (have some? (:online-prv!! cert-map))
       :cert-bytes (have bytes? (get cert-map version))})))
 
@@ -89,7 +92,8 @@
                          (compat/merkle-leaf-data version nonce request-bytes))
                        parsed-request-batch)
           {:keys [root paths]} (merkle/build-all leaves (compat/merkle-opts version))
-          srep-bytes (srep/srep-bytes root {:version version})
+          srep-bytes (srep/srep-bytes root {:version version
+                                            :validity-micros (:validity-micros cert-map)})
           cert-bytes (have bytes? (get cert-map version))
           signature (sig/sign-srep srep-bytes (have some? (:online-prv!! cert-map)))]
       (mapv (fn [i {:keys [request-bytes nonce]} path]
@@ -109,6 +113,7 @@
 
    Invalid requests and requests negotiated as drafts 01 or 02 have nil
    slots. Use respond for single requests that need those versions.
+  Each group checks the optional :validity-micros in cert-map independently.
 
    An unexpected failure leaves the affected version's slots nil and calls
    the optional :on-batch-error function with the version and exception."

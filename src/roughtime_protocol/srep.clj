@@ -107,17 +107,23 @@
         :version        - uint32 protocol version
         :midp           - Unix seconds for IETF, Unix microseconds for Google
                           (defaults to the current time)
+        :validity-micros - optional [start end) signing window in Unix microseconds
         :radi           - optional positive uint32 in wire units (microseconds
                           for Google and drafts 00–07, seconds from draft 08).
                           The default represents ten seconds in all versions."
   ^bytes
-  [^bytes root {:keys [version midp ^bytes nonce] :as opts}]
+  [^bytes root {:keys [version midp validity-micros ^bytes nonce] :as opts}]
 
   (when-not (some #{(have some? version)} config/supported-versions)
     (throw (ex-info "VER must be included in VERS"
                     {:VER version :VERS config/supported-versions})))
 
   (let [us (if (some? midp) (time/unix->micros version midp) (now-micros))
+        ;; Use the same clock sample as MIDP, even after a long Merkle build.
+        _ (when-some [[start end] validity-micros]
+            (when-not (and (<= start us) (< us end))
+              (throw (ex-info "Midpoint outside the signing window"
+                              {:midpoint-micros us :validity-micros validity-micros}))))
         args {:radi-bytes (radius-bytes opts)
               :midp-bytes (time/timestamp-bytes (time/micros->timestamp version us))
               :root (have bytes? root)}]

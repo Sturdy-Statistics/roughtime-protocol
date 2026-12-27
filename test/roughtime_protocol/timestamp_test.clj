@@ -6,6 +6,7 @@
             [roughtime-protocol.endian :as e]
             [roughtime-protocol.request :as request]
             [roughtime-protocol.server :as server]
+            [roughtime-protocol.sig :as sig]
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.srep :as srep]
             [roughtime-protocol.time :as time]
@@ -106,3 +107,24 @@
     (doseq [us [(dec start) (inc end)]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expired delegation"
                             (client/validate-response (exchange us)))))))
+
+(deftest enforce-signing-window-at-the-sampled-midpoint
+  (let [start 1700000000123456
+        end   1700000001000000
+        lt (sign/gen-ed25519-kp)
+        certs (assoc (at-micros start #(server/mint-new-certificate-map
+                                        (.getPrivate lt) {:expires-in-seconds 1}))
+                     :validity-micros [start end])
+        packet (request/make-request {:ver [0x80000008]})
+        single #(server/respond {:request-bytes packet :cert-map certs})
+        batch #(server/batch-respond [packet packet] certs)]
+    (doseq [us [start (dec end)]]
+      (is (bytes? (at-micros us single)))
+      (is (every? bytes? (at-micros us batch))))
+    (let [calls (atom 0)]
+      (with-redefs [sig/sign-srep (fn [& _] (swap! calls inc) (byte-array 64))]
+        (doseq [us [(dec start) end (inc end)]]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"outside the signing window"
+                                (at-micros us single)))
+          (is (= [nil nil] (at-micros us batch))))
+        (is (zero? @calls))))))
