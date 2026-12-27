@@ -66,15 +66,15 @@ before a lookup or send.
 
 ### Client decoding
 
-`client/response->exchange` decodes a request's `VER` as a vector, even for
-a single offer. Google requests omit it. The response's `VER` is a single
-number and `VERS` is the server's list. When decoding messages directly,
-use `(tlv/decode-rt-message-recursive message :request)` for requests.
-The one-argument form decodes responses.
+`client/response->exchange` checks the request framing and decodes its `VER`
+as a vector, even for a single offer. Google requests omit it. In a response,
+`VER` is a single number and `VERS` is the server's list. When decoding
+messages directly, use `(tlv/decode-rt-message-recursive message :request)`
+for requests. The one-argument form decodes responses.
 
 Call `client/validate-response` before using `client/process-time`. The client
-checks the required fields for the response version before verifying the
-signatures and Merkle proof. Unknown extensions remain available as bytes.
+checks the framing and required fields for the response version before
+verifying the signatures and Merkle proof. Unknown extensions remain available as bytes.
 Verification uses the original request and signed bytes, including extensions.
 
 The implementation has been tested against external test vectors for the following versions:
@@ -163,7 +163,7 @@ The example iterates across all supported protocol versions.
       lt-prv!! (.getPrivate lt!!)
 
       ;; raw bytes for the public key
-      public-key (-> lt-pub sign/public-key->spki sign/spki->raw-pub32)
+      public-key (sign/public-key->raw-pub32 lt-pub)
 
       ;; mint a new certificate (done by server on some cadence)
       ;; NB: this is a map: version ↦ CERT bytes
@@ -185,7 +185,7 @@ The example iterates across all supported protocol versions.
           ;; wrap request/response in an exchange (done by client)
           exchange  (client/response->exchange
                      {:request-bytes   req-bytes
-                      :response-bytes  rsp-bytes
+                      :response-bytes  {:bytes rsp-bytes}
                       :server-map      {:public-key (u/bytes->b64 public-key)}})]
 
       ;; validate the exchange and extract time (done by client)
@@ -353,7 +353,12 @@ Match replies to requests before filtering out `nil` entries.
 ### Message and packet sizes
 
 A **message** contains the Roughtime fields. A **packet** is the complete
-UDP payload. Google sends a bare message. IETF adds a 12-byte header.
+UDP payload. Google requests and replies must be bare messages. Every
+supported IETF version requires a 12-byte header on both requests and replies
+(`ROUGHTIM` followed by the little-endian message length).
+
+Use `request/make-request` for transmission. `request/make-request-msg`
+returns just the TLV message, even for IETF versions.
 
 | Format | Default accepted message bytes | Default accepted packet bytes |
 | --- | ---: | ---: |

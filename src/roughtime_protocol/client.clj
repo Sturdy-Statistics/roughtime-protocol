@@ -32,13 +32,11 @@
                  (packet/decode-packet {:min-size-bytes 0})
                  :message
                  tlv/decode-rt-message-recursive)
-        req  (-> request-bytes
-                 (packet/decode-packet {:min-size-bytes 0})
-                 :message
-                 (tlv/decode-rt-message-recursive :request))]
+        req (packet/decode-packet request-bytes {:min-size-bytes 0})]
+    (request/validate-framing! req)
     {:parsed        resp
      :resp-bytes    response-bytes
-     :request       req
+     :request       (tlv/decode-rt-message-recursive (:message req) :request)
      :request-bytes request-bytes
      :server-map    server-map
      :now           (util/now-seconds)}))
@@ -54,18 +52,16 @@
                          :server-map server-map})))
 
 (defn- get-signed-data
-  "Don't use :parsed here because we need the raw, original, bytes
-  in order to check the signature."
-  [exchange]
-  (let [tmp       (-> (:resp-bytes exchange)
-                      :bytes
-                      (packet/decode-packet {:min-size-bytes 0})
-                      :message)
-        srep-raw  (get tmp "SREP") ; signed with top-level sig and dele pubk
-        cert      (tlv/decode-rt-message (get tmp "CERT"))
-        dele-raw  (get cert "DELE")]
-    {:srep-bytes srep-raw
-     :dele-bytes dele-raw}))
+  "Check the response header and extract the original bytes for signature verification."
+  [exchange version]
+  (let [{:keys [packet-len message]}
+        (packet/decode-packet (get-in exchange [:resp-bytes :bytes]) {:min-size-bytes 0})]
+    (when (and packet-len (zero? version))
+      (throw (ex-info "Unexpected ROUGHTIM header in Google response" {})))
+    (when (and (nil? packet-len) (pos? version))
+      (throw (ex-info "Missing ROUGHTIM header in IETF response" {})))
+    {:srep-bytes (get message "SREP")
+     :dele-bytes (get (tlv/decode-rt-message (get message "CERT")) "DELE")}))
 
 (defn- get-public-keys
   [exchange]
@@ -121,7 +117,7 @@
   [exchange & {:keys [overrides]}]
   (let [ver (fields/validate! exchange)
         ;; signed data (bytes)
-        {:keys [srep-bytes dele-bytes]} (get-signed-data exchange)
+        {:keys [srep-bytes dele-bytes]} (get-signed-data exchange ver)
         ;; signatures
         dele-sig     (get-in exchange [:parsed "CERT" "SIG"])
         srep-sig     (get-in exchange [:parsed "SIG"])

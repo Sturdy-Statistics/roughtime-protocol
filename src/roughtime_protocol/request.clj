@@ -14,6 +14,15 @@
   "TYPE value for requests."
   (e/long->uint32-le 0))
 
+(defn validate-framing!
+  "Check the request header in a decoded packet, independent of server size limits."
+  [{:keys [packet-len message]}]
+  (let [versioned? (contains? message "VER")]
+    (when (and packet-len (not versioned?))
+      (throw (ex-info "Missing VER in IETF request" {})))
+    (when (and (nil? packet-len) versioned?)
+      (throw (ex-info "Missing ROUGHTIM header in IETF request" {})))))
+
 (defn parse-request
   "Validate a request of at least 1024 bytes on the wire. The inclusive
   :min-size-bytes and :max-size-bytes bounds apply to the message alone."
@@ -21,7 +30,7 @@
    & [{:keys [min-size-bytes max-size-bytes]
        :or {min-size-bytes config/min-msg-size
             max-size-bytes config/max-msg-size}}]]
-  (let [{:keys [packet-len message-len message]} (packet/decode-packet request-bytes)]
+  (let [{:keys [message-len message] :as decoded} (packet/decode-packet request-bytes)]
     (when (< message-len min-size-bytes)
       (throw (ex-info "Request message is smaller than the minimum size policy"
                       {:size message-len :min-size min-size-bytes})))
@@ -29,9 +38,7 @@
       (throw (ex-info "Request message is larger than the maximum size policy"
                       {:size message-len :max-size max-size-bytes})))
 
-    ;; Only bare legacy messages can omit VER.
-    (when (and packet-len (not (contains? message "VER")))
-      (throw (ex-info "Missing VER in IETF request" {})))
+    (validate-framing! decoded)
     (let [{:keys [client-vers chosen-ver]} (compat/validate-and-return-vers (get message "VER"))
           nonce (get message "NONC")]
       (compat/validate-nonce chosen-ver nonce)

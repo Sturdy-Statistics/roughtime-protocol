@@ -73,8 +73,9 @@
       (util/bytes= ROUGHTIM-MAGIC magic-bytes))))
 
 (defn decode-packet
-  "Decode an IETF packet or a bare Google message. Here :min-size-bytes
-  counts the entire datagram, including any header. Use 0 for replies."
+  "Decode a packet or bare TLV message. Only a packet with a ROUGHTIM
+  header has :packet-len. Callers check framing against the wire version.
+  :min-size-bytes counts the whole datagram. Use 0 for replies."
   [^bytes msg-or-pkt & {:keys [min-size-bytes] :or {min-size-bytes config/min-request-packet-size}}]
   (if (is-packet? msg-or-pkt)
 

@@ -98,6 +98,42 @@
     (catch clojure.lang.ExceptionInfo ex
       (or (:field (ex-data ex)) (ex-message ex)))))
 
+(defn- wrong-framing [version ^bytes datagram]
+  ;; Change only the envelope, leaving the original TLV and signatures intact.
+  (if (zero? version)
+    (packet/encode-packet datagram)
+    (u/slice datagram config/packet-header-size (alength datagram))))
+
+(deftest framing-by-version
+  (doseq [v config/supported-versions]
+    (testing (format "version 0x%08x" v)
+      (let [req (request/make-request {:ver [v] :msg-size 1024})
+            reply (respond req)
+            bad-req (wrong-framing v req)
+            bad-reply (update-in reply [:response-bytes :bytes] #(wrong-framing v %))
+            request-error (if (zero? v) "Missing VER in IETF request"
+                              "Missing ROUGHTIM header in IETF request")]
+        (is (= :ok (result reply)))
+        ;; A stripped request still meets the packet size floor.
+        (is (>= (alength ^bytes bad-req) 1024))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern request-error)
+                              (request/parse-request bad-req)))
+        (is (= request-error (result (assoc reply :request-bytes bad-req))))
+        (is (= (if (zero? v) "Unexpected ROUGHTIM header in Google response"
+                   "Missing ROUGHTIM header in IETF response")
+               (result bad-reply)))))))
+
+(deftest malformed-framing-in-a-batch
+  (let [certs (server/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))
+        google (request/make-request {:ver [0]})
+        raw (request/make-request-msg {:ver [0x80000008]})
+        ietf (packet/encode-packet raw)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Missing ROUGHTIM header"
+                          (server/respond {:request-bytes raw :cert-map certs})))
+    (is (= [true false false true]
+           (mapv bytes? (server/batch-respond [google raw (packet/encode-packet google) ietf]
+                                               certs))))))
+
 (deftest response-layout-by-version
   (doseq [v config/supported-versions]
     (testing (format "version 0x%08x" v)
