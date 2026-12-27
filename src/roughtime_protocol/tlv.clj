@@ -96,7 +96,6 @@
         ;; Validation
         (when-not (apply <= boundaries) (throw (ex-info "Non-monotonic offsets" {:offsets offsets})))
         (when-not (every? #(zero? (mod % 4)) boundaries) (throw (ex-info "Misaligned offsets" {})))
-        (when-not (every? pos? offsets) (throw (ex-info "Offset may not be zero" {:offsets offsets})))
         (when (and (seq tags) (not (apply < (map #(e/uint32-le->long (tag/tag->bytes %)) tags))))
           (throw (ex-info "Tags must be strictly increasing" {:tags tags
                                                               :tags-as-ints (map #(e/uint32-le->long (tag/tag->bytes %)) tags)})))
@@ -110,8 +109,8 @@
 (def ^:private google-pad-tag
   (byte-array [(byte \P) (byte \A) (byte \D) (unchecked-byte 0xff)]))
 
-(defn- fix-key
-  "Google PAD key is a byte-array.  Make a string for it"
+(defn- display-tag
+  "Give binary tags a stable label in diagnostic output."
   [k]
   (cond
     (string? k) k
@@ -120,20 +119,11 @@
          (util/bytes= k google-pad-tag))
     "PADxff"
 
-    :else (str k)))
+    :else (str "0x" (util/bytes->hex-string k))))
 
 (def ^:private decoders
   "functions for decoding raw byte-array values into Clojure objects"
-  {"SIG"    identity
-   "NONC"   identity
-   "PATH"   identity
-   "PUBK"   identity
-   "ROOT"   identity
-   "SRV"    identity
-   "PAD"    identity
-   "PADxff" identity
-   "ZZZZ"   identity
-   "SREP"   decode-rt-message
+  {"SREP"   decode-rt-message
    "CERT"   decode-rt-message
    "DELE"   decode-rt-message
    "VER"    e/uint32-le->long
@@ -152,18 +142,14 @@
 (defn decode-rt-message-recursive
   "takes a partially-decoded message from `decode-rt-message` and fully
   decodes it.  translates values into clojure objects, including
-  nested TLV messages."
+  nested TLV messages. Unknown tags retain their original keys and bytes."
   [msg]
   (into {}
-        (map
-         (fn [[k v]] (let [k' (fix-key k)
-                           f (get decoders k')
-                           v' (f v) ;;(try (f v) (catch Exception _ nil))
-                           ]
-                       (if (recursive-tags k)
-                         [k (decode-rt-message-recursive v')]
-                         [k v'])))
-         msg)))
+        (for [[k v] msg
+              :let [decoded ((get decoders k identity) v)]]
+          [k (if (recursive-tags k)
+               (decode-rt-message-recursive decoded)
+               decoded)])))
 
 (defn- uint->int-or-hex
   [x]
@@ -186,18 +172,9 @@
 (def ^:private formatters
   "functions to pretty-print decoded values.  these operate on clojure
   objects, not raw byte arrays."
-  {"SIG"    pretty-hex
-   "NONC"   pretty-hex
-   "PATH"   pretty-hex
-   "PUBK"   pretty-hex
-   "ROOT"   pretty-hex
-   "SRV"    pretty-hex
-   "PAD"    pretty-pad
+  {"PAD"    pretty-pad
    "PADxff" pretty-pad
    "ZZZZ"   pretty-pad
-   "SREP"   identity
-   "CERT"   identity
-   "DELE"   identity
    "VER"    uint->int-or-hex
    "RADI"   identity
    "TYPE"   identity
@@ -212,15 +189,11 @@
   fully decoded message from `decode-rt-message-recursive`."
   [decoded-msg]
   (into {}
-        (map
-         (fn [[k v]] (let [k' (fix-key k)
-                           f (get formatters k')
-                           v' (f v) ;;(try (f v) (catch Exception _ nil))
-                           ]
-                       (if (recursive-tags k')
-                         [k' (print-rt-message-recursive v')]
-                         [k' v'])))
-         decoded-msg)))
+        (for [[k v] decoded-msg
+              :let [label (display-tag k)]]
+          [label (if (recursive-tags k)
+                   (print-rt-message-recursive v)
+                   ((get formatters label pretty-hex) v))])))
 
 ;; Local Variables:
 ;; fill-column: 100000

@@ -143,6 +143,9 @@
       {:client-vers [0]
        :chosen-ver chosen-ver}
 
+      (empty? client-vers)
+      (throw (ex-info "VER must contain at least one uint32 entry" {}))
+
       ;; version 1 not released yet.  placeholder for logic
       (= 1 chosen-ver)
       (throw (ex-info "Unknown VER tag" {:VER client-vers

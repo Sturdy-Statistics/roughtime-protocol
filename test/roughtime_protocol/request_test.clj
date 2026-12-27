@@ -43,6 +43,7 @@
              ["short nonce" (assoc valid "NONC" (byte-array 28)) #"NONC has incorrect length"]
              ["long nonce" (assoc valid "NONC" (byte-array 64)) #"NONC has incorrect length"]
              ["missing version" (dissoc valid "VER") #"Missing VER"]
+             ["empty version list" (with-versions []) #"VER must contain"]
              ["framed request with legacy nonce and no version"
               {"NONC" (byte-array 64)} #"Missing VER"]
              ["duplicate versions" (with-versions [fiducial-version fiducial-version])

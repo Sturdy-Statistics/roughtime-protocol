@@ -49,38 +49,41 @@
 ;; ---------- Malformed / validation cases ----------
 
 (deftest rejects-non-ascending-tags
-  (testing "decode rejects non-ascending tag order"
-    ;; Forge a minimal bad message by hand:
-    ;; num=2, offset=0, tags=[2,1], payload empty
-    (let [b (byte-array 16)]
-      ;; num_tags = 2
-      (System/arraycopy (e/long->uint32-le 2) 0 b 0 4)
-      ;; offsets[0] = 0 (invalid for our 'ok-offset?' too, but order check should trip first)
-      (System/arraycopy (e/long->uint32-le 0) 0 b 4 4)
-      ;; tags: 2 then 1 (descending)
-      (System/arraycopy (e/long->uint32-le 2) 0 b 8 4)
-      (System/arraycopy (e/long->uint32-le 1) 0 b 12 4)
-      (is (thrown? clojure.lang.ExceptionInfo (tlv/decode-rt-message b))))))
+  (let [b (tlv/encode-rt-message {"A" (byte-array 4) "B" (byte-array 4)})]
+    (System/arraycopy (tag/tag->bytes "C") 0 b 8 4)
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"strictly increasing"
+                          (tlv/decode-rt-message b)))))
 
 (deftest rejects-misaligned-offset
-  (testing "offset must be a multiple of 4 and > 0"
-    ;; num=2, offset=3 (misaligned), tags ok, no payload
-    (let [b (byte-array 16)]
-      (System/arraycopy (e/long->uint32-le 2) 0 b 0 4)
-      (System/arraycopy (e/long->uint32-le 3) 0 b 4 4)  ; invalid alignment
-      (System/arraycopy (e/long->uint32-le 10) 0 b 8 4) ; ascending tags
-      (System/arraycopy (e/long->uint32-le 20) 0 b 12 4)
-      (is (thrown? clojure.lang.ExceptionInfo (tlv/decode-rt-message b))))))
+  (let [b (tlv/encode-rt-message {"A" (byte-array 4) "B" (byte-array 4)})]
+    (System/arraycopy (e/long->uint32-le 3) 0 b 4 4)
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Misaligned offsets"
+                          (tlv/decode-rt-message b)))))
 
-(deftest rejects-zero-offset
-  (testing "offset cannot be zero (first value is implicitly at 0)"
-    ;; num=2, offset=0, tags ok → offset invalid by ok-offset?
-    (let [b (byte-array 16)]
-      (System/arraycopy (e/long->uint32-le 2) 0 b 0 4)
-      (System/arraycopy (e/long->uint32-le 0) 0 b 4 4)  ; zero offset → invalid
-      (System/arraycopy (e/long->uint32-le 10) 0 b 8 4)
-      (System/arraycopy (e/long->uint32-le 20) 0 b 12 4)
-      (is (thrown? clojure.lang.ExceptionInfo (tlv/decode-rt-message b))))))
+(deftest empty-first-extension
+  (let [b (tlv/encode-rt-message {"A" (byte-array 0) "B" (u8-ba 1 2 3 4)})
+        msg (-> b tlv/decode-rt-message tlv/decode-rt-message-recursive)]
+    (is (= [] (u8-vec (get msg "A"))))
+    (is (= [1 2 3 4] (u8-vec (get msg "B"))))))
+
+(deftest opaque-extension-tags
+  (let [value (u8-ba 5 6 7 8)
+        binary (u8-ba 0xff 0 1 2)]
+    (testing "a trailing space is distinct from NUL padding"
+      (let [b (tlv/encode-rt-message {"VER" (e/long->uint32-le 7) "VER " value})
+            msg (-> b tlv/decode-rt-message tlv/decode-rt-message-recursive)]
+        (is (= 7 (get msg "VER")))
+        (is (bytes= value (get msg "VER ")))))
+    (testing "unknown binary tags retain their key and value"
+      (let [decoded (tlv/decode-rt-message-recursive {binary value})]
+        (is (bytes= value (get decoded binary)))
+        (is (= {"0xff000102" ["05060708"]} (tlv/print-rt-message-recursive decoded)))))
+    (testing "diagnostics handle opaque values in nested messages"
+      (is (= {"CERT" {"DELE" {"DEMO" ["05060708"]}}}
+             (tlv/print-rt-message-recursive {"CERT" {"DELE" {"DEMO" value}}}))))
+    (testing "malformed known fields are still rejected"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"requires exactly 4 bytes"
+                            (tlv/decode-rt-message-recursive {"TYPE" (byte-array 8)}))))))
 
 (deftest rejects-offset-out-of-bounds
   (testing "offset must be ≤ payload length"

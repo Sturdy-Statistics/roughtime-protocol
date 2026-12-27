@@ -30,9 +30,8 @@
 (defn bytes->str
   "Converts bytes to an ASCII string, stripping trailing nulls."
   ^String [^bytes ba]
-  ;; We trim \null characters specifically to avoid issues with whitespace
-  (let [s (String. ba StandardCharsets/US_ASCII)]
-    (string/trimr (string/replace s "\0" " "))))
+  ;; A space or embedded NUL changes the numeric tag.
+  (string/replace (String. ba StandardCharsets/US_ASCII) #"\x00+$" ""))
 
 (defn- printable-ascii? [^bytes ba]
   (every? #(or (<= 32 % 126) (= 0 %)) ba))
@@ -45,7 +44,7 @@
     (bytes? tag)  (fix-length tag 4)
     :else (throw (ex-info "Tag must be string or bytes" {:tag tag}))))
 
-(defn bytes->tag ^String [^bytes ba]
+(defn bytes->tag [^bytes ba]
   (if (printable-ascii? ba)
     (bytes->str ba)
     ;; return the straight byte array for Google's PAD\xff
