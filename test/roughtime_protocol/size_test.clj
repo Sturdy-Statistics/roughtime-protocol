@@ -1,0 +1,57 @@
+(ns roughtime-protocol.size-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [roughtime-protocol.config :as config]
+            [roughtime-protocol.packet :as packet]
+            [roughtime-protocol.request :as request]
+            [roughtime-protocol.server :as server]
+            [roughtime-protocol.sign :as sign]))
+
+(set! *warn-on-reflection* true)
+
+(defn- outcome [f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo ex (ex-message ex))))
+
+(defn- check-sizes [version opts cases]
+  (let [lt (sign/gen-ed25519-kp)
+        certs (server/mint-new-certificate-map (.getPrivate lt))
+        requests (mapv #(request/make-request {:ver [version] :msg-size (first %)}) cases)
+        batch (server/batch-respond requests certs opts)]
+    (is (= (count cases) (count batch)))
+    (doseq [[i [size error]] (map-indexed vector cases)]
+      (testing (str "version " version ", message bytes " size ", limits " opts)
+        (let [req (requests i)
+              parsed (outcome #(request/parse-request req opts))
+              single (outcome #(server/respond (assoc opts :request-bytes req :cert-map certs)))]
+          (is (= (+ size (if (zero? version) 0 12)) (alength ^bytes req)))
+          (if error
+            (do
+              (is (and (string? parsed) (re-find error parsed)) (str parsed))
+              (is (and (string? single) (re-find error single)) (str single))
+              (is (nil? (batch i))))
+            (do
+              (is (= size (:message-len parsed)) (str parsed))
+              (is (bytes? single))
+              (is (bytes? (batch i))))))))))
+
+(deftest default-request-limits
+  (check-sizes 0 {} [[1012 #"smaller"] [1020 #"smaller"] [1024 nil]
+                     [2048 nil] [2052 #"larger"]])
+  (check-sizes config/fiducial-version {}
+               [[1008 #"smaller"] [1012 nil] [1024 nil] [2048 nil] [2052 #"larger"]])
+  (testing "the client still pads the message to 1024 bytes by default"
+    (is (= 1024 (alength (request/make-request {:ver [0]}))))
+    (is (= 1036 (alength (request/make-request {}))))))
+
+(deftest message-limits-exclude-framing
+  (doseq [v [0 config/fiducial-version]]
+    (check-sizes v {:min-size-bytes 1040 :max-size-bytes 1040}
+                 [[1036 #"smaller"] [1040 nil] [1044 #"larger"]])
+    (check-sizes v {:max-size-bytes 4080} [[4080 nil] [4084 #"larger"]]))
+  (testing "the packet floor still applies when a caller lowers the message minimum"
+    (check-sizes 0 {:min-size-bytes 1012} [[1012 #"smaller"] [1024 nil]]))
+  (testing "the low-level decoder can still read short responses"
+    (let [reply (server/respond {:request-bytes (request/make-request {})
+                                 :cert-map (server/mint-new-certificate-map
+                                            (.getPrivate (sign/gen-ed25519-kp)))})]
+      (is (< (:packet-len (packet/decode-packet reply {:min-size-bytes 0})) 1024)))))

@@ -6,7 +6,7 @@
    [roughtime-protocol.srv :as srv]
    [roughtime-protocol.compat :as compat]
    [roughtime-protocol.packet :as packet]
-   [roughtime-protocol.config :refer [fiducial-version]]))
+   [roughtime-protocol.config :as config :refer [fiducial-version]]))
 
 (set! *warn-on-reflection* true)
 
@@ -15,38 +15,33 @@
   (e/long->uint32-le 0))
 
 (defn parse-request
-  "Parse and validate a Roughtime request, handling Google and IETF draft variants."
+  "Validate a request of at least 1024 bytes on the wire. The inclusive
+  :min-size-bytes and :max-size-bytes bounds apply to the message alone."
   [^bytes request-bytes ;; packet or message (Google & IETF v0)
-   & [{:keys [min-size-bytes]
-       :or {min-size-bytes 1024}}]]
-  (let [{:keys [packet-len message-len message]}
-        (packet/decode-packet request-bytes {:min-size-bytes min-size-bytes})
-
-        vrs-bytes (get message "VER")
-        nc        (get message "NONC")
-        tp        (get message "TYPE")
-
-        ;; Only bare legacy messages can omit VER.
-        _ (when (and packet-len (nil? vrs-bytes))
-            (throw (ex-info "Missing VER in IETF request" {})))
-        {:keys [client-vers chosen-ver]}
-        (compat/validate-and-return-vers vrs-bytes)]
-
-    ;; validate message length
-    (when (and min-size-bytes (< message-len min-size-bytes))
-      (throw (ex-info "Request is smaller than the minimum size policy"
+   & [{:keys [min-size-bytes max-size-bytes]
+       :or {min-size-bytes config/min-msg-size
+            max-size-bytes config/max-msg-size}}]]
+  (let [{:keys [packet-len message-len message]} (packet/decode-packet request-bytes)]
+    (when (< message-len min-size-bytes)
+      (throw (ex-info "Request message is smaller than the minimum size policy"
                       {:size message-len :min-size min-size-bytes})))
+    (when (> message-len max-size-bytes)
+      (throw (ex-info "Request message is larger than the maximum size policy"
+                      {:size message-len :max-size max-size-bytes})))
 
-    ;; run version-specific validations
-    (compat/validate-nonce chosen-ver nc)
-    (compat/validate-type chosen-ver tp)
-
-    {:nonce nc
-     :request-bytes request-bytes
-     :version chosen-ver
-     :client-vers client-vers
-     :message message
-     :message-len message-len}))
+    ;; Only bare legacy messages can omit VER.
+    (when (and packet-len (not (contains? message "VER")))
+      (throw (ex-info "Missing VER in IETF request" {})))
+    (let [{:keys [client-vers chosen-ver]} (compat/validate-and-return-vers (get message "VER"))
+          nonce (get message "NONC")]
+      (compat/validate-nonce chosen-ver nonce)
+      (compat/validate-type chosen-ver (get message "TYPE"))
+      {:nonce nonce
+       :request-bytes request-bytes
+       :version chosen-ver
+       :client-vers client-vers
+       :message message
+       :message-len message-len})))
 
 (defn- build-request
   "Choose a single version for both the message layout and framing."
@@ -113,11 +108,8 @@
          Defaults to `util/gen-nonce` of the required size.
 
      * msg-size: integer
-         Size (in bytes) to pad the request MESSAGE.  Note that the PACKET is
-         12 bytes longer than the message.  The spec is somewhat ambiguous about
-         whether the limit applies to the MESSAGE or to the PACKET; different
-         implementations appear to make different choices.
-         Defaults to 1024.
+         Pad the message to this many bytes (default 1024). IETF packets
+         add a 12-byte header. Google sends the bare message.
 
      * public-key: byte[]
          Long-term public key for the server.  If specified, and if the protocol

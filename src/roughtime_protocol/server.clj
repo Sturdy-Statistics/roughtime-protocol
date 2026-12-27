@@ -57,6 +57,7 @@
    ARGS
 
     :request-bytes - the full request (packet or message, depending on version).
+    :min-size-bytes, :max-size-bytes - message bounds as in parse-request.
     :cert-map - a map containing:
       - `:online-prv!!` ↦ online private key
       - `:srv` ↦ 32-byte identifier of the long-term public key
@@ -66,12 +67,9 @@
 
    Returns nil for an unmatched or malformed SRV, bytes on success.
    Other request validation errors throw."
-  [{:keys [^bytes request-bytes
-           cert-map
-           ^long min-size-bytes]
-    :or {min-size-bytes config/min-msg-size}}]
+  [{:keys [^bytes request-bytes cert-map] :as opts}]
   (let [{:keys [nonce version] :as parsed}
-        (rq/parse-request request-bytes {:min-size-bytes min-size-bytes})]
+        (rq/parse-request request-bytes (select-keys opts [:min-size-bytes :max-size-bytes]))]
     (when (srv/selected? (:srv cert-map) parsed)
       (rsp/response-bytes
        {:request-packet request-bytes
@@ -138,17 +136,16 @@
 
    Invalid requests, SRV mismatches and drafts 01 or 02 have nil slots.
    Use respond for single requests that need those versions.
+   :min-size-bytes and :max-size-bytes bound the message as in parse-request.
    Each group checks the optional :validity-micros in cert-map independently.
 
    An unexpected failure leaves the affected version's slots nil and calls
    the optional :on-batch-error function with the version and exception."
-  [request-batch cert-map & {:keys [min-size-bytes on-batch-error]
-                             :or {min-size-bytes config/min-msg-size}}]
+  [request-batch cert-map & {:keys [on-batch-error] :as opts}]
   (letfn [(parse [pos request-bytes]
             (when (bytes? request-bytes)
               (try
-                (assoc (rq/parse-request request-bytes {:min-size-bytes min-size-bytes})
-                       :pos pos)
+                (assoc (rq/parse-request request-bytes opts) :pos pos)
                 (catch clojure.lang.ExceptionInfo _ nil))))
 
           (respond-group [replies version requests]

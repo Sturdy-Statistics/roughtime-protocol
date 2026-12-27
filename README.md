@@ -276,11 +276,8 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
        Defaults to `util/gen-nonce` of the required size.
 
      msg-size: integer
-       Size (in bytes) to pad the request MESSAGE.  Note that the PACKET is
-       12 bytes longer than the message.  The spec is somewhat ambiguous about
-       whether the limit applies to the MESSAGE or to the PACKET; different
-       implementations appear to make different choices.
-       Defaults to 1024.
+       Pad the message to this many bytes (default 1024). IETF packets
+       add a 12-byte header. Google sends the bare message.
 
      public-key: byte[]
        Long-term public key for the server.  If specified, and if the protocol
@@ -311,7 +308,7 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
    Returns bytes on success or nil for an unmatched or malformed SRV.
    Other request validation errors throw."
   [{:keys [^bytes request-bytes
-           cert-map]}]
+           cert-map min-size-bytes max-size-bytes]}]
   )
 ```
 
@@ -331,7 +328,7 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
    Returns a vector in request order. Invalid requests, SRV mismatches
    and drafts 01 and 02 receive nil. An optional :on-batch-error function receives the version
    and exception if processing that version fails."
-  [request-batch cert-map & {:keys [min-size-bytes on-batch-error]}]
+  [request-batch cert-map & {:keys [min-size-bytes max-size-bytes on-batch-error]}]
   )
 ```
 
@@ -341,27 +338,28 @@ Match replies to requests before filtering out `nil` entries.
 
 ## Compatibility Notes
 
-### Message Size
+### Message and packet sizes
 
-Roughtime requires messages to have a minimum size to prevent servers from amplifying traffic.
-The IETF protocol states:
+A **message** contains the Roughtime fields. A **packet** is the complete
+UDP payload. Google sends a bare message. IETF adds a 12-byte header.
 
-> The size of the request message SHOULD be at least 1024 bytes when the UDP transport mode is used. 
-> To attain this size the ZZZZ tag SHOULD be added to the message. 
-> Responding to requests shorter than 1024 bytes is OPTIONAL and servers MUST NOT send responses larger than the requests they are replying to.
+| Format | Default accepted message bytes | Default accepted packet bytes |
+| --- | ---: | ---: |
+| Google | 1,024–2,048 | 1,024–2,048 |
+| IETF | 1,012–2,048 | 1,024–2,060 |
 
-The protocol defines both a Roughtime “message” and a Roughtime “packet” which contains the message.
-They differ in size by 12 bytes.
-From the wording alone, it's not entirely clear which object this limit applies to.
+`request/parse-request`, `server/respond` and `server/batch-respond` accept
+inclusive message bounds `:min-size-bytes` and `:max-size-bytes`, defaulting
+to 1,012 and 2,048. Every request must also fill at least 1,024 bytes on the
+wire. This enforces the [Google minimum](https://roughtime.googlesource.com/roughtime/+/HEAD/PROTOCOL.md)
+and accepts IETF clients that include the header in their 1,024-byte target.
+[Draft 15 §5.1](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.1)
+recommends a 1,024-byte message and permits answering shorter ones.
+Our request builder defaults to a 1,024-byte message in both formats.
 
-This library requires the **message** to be at least 1012 bytes, so that the **packet** is at least 1024 bytes; this appears to be consistent with the Cloudflare implementation.
-This behavior is controlled by the variable:
-```clj
-(def min-msg-size
-  "Minimum size for the RoughTime MESSAGE.  Set to 1012 (= 1024 for the
-  packet including the ROUGHTIM header)"
-  1012)
-```
+At the lower level, `packet/decode-packet` measures `:min-size-bytes` against
+the entire packet. Use `{:min-size-bytes 0}` to decode short replies.
+UDP senders must limit each reply to the size of its own request.
 
 ### Timestamps and radius
 

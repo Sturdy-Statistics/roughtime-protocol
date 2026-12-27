@@ -4,10 +4,10 @@
 
 (def fiducial-version 0x8000000c)
 
-(def min-msg-size
-  "Minimum size for the RoughTime MESSAGE.  Set to 1012 (= 1024 for the
-  packet including the ROUGHTIM header)"
-  1012)
+(def packet-header-size 12) ; IETF magic and uint32 message length
+(def min-request-packet-size 1024) ; Google has no header
+(def min-msg-size (- min-request-packet-size packet-header-size))
+(def max-msg-size 2048)
 
 (def supported-versions [ ;; initial Google protocol
                          0x00

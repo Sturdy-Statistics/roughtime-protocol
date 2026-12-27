@@ -1,5 +1,6 @@
 (ns roughtime-protocol.packet
   (:require
+   [roughtime-protocol.config :as config :refer [packet-header-size]]
    [roughtime-protocol.util :as util :refer [slice le-buffer]]
    [roughtime-protocol.tag :as tag]
    [roughtime-protocol.tlv :as tlv])
@@ -14,7 +15,7 @@
   "Wrap a TLV-encoded Roughtime message into a packet: [magic][msg_len][payload]."
   ^bytes [^bytes msg-bytes]
   (let [msg-len (alength msg-bytes)
-        total-len (+ 12 msg-len)
+        total-len (+ packet-header-size msg-len)
         result (byte-array total-len)
         ^ByteBuffer bb (le-buffer result)]
     (.put bb ^bytes ROUGHTIM-MAGIC)
@@ -33,7 +34,7 @@
   (when (or (neg? msg-len) (pos? (mod msg-len 4)))
     (throw (ex-info "Invalid message length (must be positive multiple of 4)" {:msg-len msg-len})))
 
-  (let [expected-size (+ 12 msg-len)]
+  (let [expected-size (+ packet-header-size msg-len)]
     (when (not= total-size expected-size)
       (throw (ex-info "Packet size mismatch" {:expected expected-size :actual total-size}))))
 
@@ -43,9 +44,9 @@
 
 (defn decode-packet-
   "Decode a Roughtime packet and perform basic framing validations."
-  [^bytes packet & [{:keys [min-size-bytes] :or {min-size-bytes 1024}}]]
+  [^bytes packet & [{:keys [min-size-bytes] :or {min-size-bytes config/min-request-packet-size}}]]
   (let [total-size (alength packet)]
-    (when (< total-size 12)
+    (when (< total-size packet-header-size)
       (throw (ex-info "Truncated packet: missing header" {:len total-size})))
 
     (let [^ByteBuffer bb (le-buffer packet)
@@ -55,7 +56,7 @@
 
       (validate-packet! total-size msg-len magic-bytes min-size-bytes)
 
-      (let [msg-bytes (util/slice packet 12 total-size)]
+      (let [msg-bytes (util/slice packet packet-header-size total-size)]
         {:packet-len    total-size
          :message-len   msg-len
          :message       (tlv/decode-rt-message msg-bytes)
@@ -64,7 +65,7 @@
 (defn- is-packet?
   [^bytes packet]
   (let [total-size (alength packet)]
-    (when (< total-size 12)
+    (when (< total-size packet-header-size)
       (throw (ex-info "Truncated packet: missing header" {:len total-size})))
     (let [^ByteBuffer bb (le-buffer (slice packet 0 8))
           magic-bytes (byte-array 8)
@@ -72,9 +73,9 @@
       (util/bytes= ROUGHTIM-MAGIC magic-bytes))))
 
 (defn decode-packet
-  "dispatch to `decode-packet-` or to `tlv/decode-rt-message` for compatibility
-  with Google version of the protocol."
-  [^bytes msg-or-pkt & {:keys [min-size-bytes] :or {min-size-bytes 1024}}]
+  "Decode an IETF packet or a bare Google message. Here :min-size-bytes
+  counts the entire datagram, including any header. Use 0 for replies."
+  [^bytes msg-or-pkt & {:keys [min-size-bytes] :or {min-size-bytes config/min-request-packet-size}}]
   (if (is-packet? msg-or-pkt)
 
     ;; is a packet (IETF draft 1+)
