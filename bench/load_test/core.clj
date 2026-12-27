@@ -10,71 +10,28 @@
 (set! *warn-on-reflection* true)
 
 (defn runme []
- (let [lt!!     (sign/gen-ed25519-kp)
-       lt-pub   (.getPublic lt!!)
-       lt-prv!! (.getPrivate lt!!)
+  (let [lt (sign/gen-ed25519-kp)
+        opts {:cert-map (server/mint-new-certificate-map (.getPrivate lt))
+              :request-bytes (rq/make-request {:ver [0] :msg-size 1024})}]
+    (assert (bytes? (first (:replies (server/respond opts)))))
+    (crit/quick-bench (server/respond opts))))
 
-       public-key (-> lt-pub sign/public-key->raw-pub32)
-
-       cert-map   (server/mint-new-certificate-map lt-prv!!)]
-
-   (letfn [(run [req-bytes] (server/respond {:request-bytes req-bytes
-                                             :cert-map cert-map}))]
-     (let [req-bytes (rq/make-request
-                      {:ver [0x00] ;;[0x8000000c]
-                       :msg-size 1024
-                       :public-key public-key})]
-
-       (crit/quick-bench (run req-bytes))))))
+(defn- benchmark-batch [batch-size versions]
+  (let [lt (sign/gen-ed25519-kp)
+        public-key (sign/public-key->raw-pub32 (.getPublic lt))
+        cert-map (server/mint-new-certificate-map (.getPrivate lt))
+        requests (mapv #(rq/make-request {:ver [%] :msg-size 1024 :public-key public-key})
+                       (take batch-size (cycle versions)))
+        {:keys [replies]} (server/batch-respond requests cert-map)]
+    (assert (= batch-size (count replies)))
+    (assert (every? bytes? replies))
+    (crit/quick-bench (server/batch-respond requests cert-map))))
 
 (defn runme-batched []
-  (let [lt!!     (sign/gen-ed25519-kp)
-        lt-pub   (.getPublic lt!!)
-        lt-prv!! (.getPrivate lt!!)
-
-        public-key (-> lt-pub sign/public-key->raw-pub32)
-
-        cert-map   (server/mint-new-certificate-map lt-prv!!)
-
-        ver        0x8000000c]
-
-    (letfn [(req [_]
-              (rq/make-request
-               {:ver [ver] :msg-size 1024 :public-key public-key}))
-
-            (parse [^bytes request-bytes]
-              (rq/parse-request request-bytes
-                                {:min-size-bytes 1024}))]
-
-      (let [batch-size    128
-            request-batch (mapv req (range batch-size))
-
-            parsed-batch  (mapv parse request-batch)]
-
-        (crit/quick-bench
-         (server/batch-respond--single-version
-          ver parsed-batch cert-map))))))
-
+  (benchmark-batch 128 [0x8000000c]))
 
 (defn runme-mixed-batched []
-  (let [lt!!      (sign/gen-ed25519-kp)
-        lt-pub    (.getPublic lt!!)
-        lt-prv!!  (.getPrivate lt!!)
-        public-key (-> lt-pub sign/public-key->raw-pub32)
-        cert-map   (server/mint-new-certificate-map lt-prv!!)
-        ;; A mix of Google-style (0x00) and IETF-style (0x80...) versions
-        versions   [0x00 0x80000008 0x8000000b 0x8000000c]]
-
-    (letfn [(req [i]
-              (let [ver (nth versions (mod i (count versions)))]
-                (rq/make-request
-                 {:ver [ver] :msg-size 1024 :public-key public-key})))]
-
-      (let [batch-size 1024
-            request-batch (mapv req (range batch-size))]
-
-        (crit/quick-bench
-         (server/batch-respond request-batch cert-map))))))
+  (benchmark-batch 1024 [0x00 0x80000008 0x8000000b 0x8000000c]))
 
 (def ^bytes dummy-sig
   ;; 64-byte constant signature (Ed25519 signatures are 64 bytes)

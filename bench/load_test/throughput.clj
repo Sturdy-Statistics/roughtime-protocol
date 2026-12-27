@@ -11,15 +11,6 @@
 
 (set! *warn-on-reflection* true)
 
-(defn- respond-batch
-  [request-batch ver cert-map]
-  (letfn [(parse [^bytes request-bytes]
-            (rq/parse-request request-bytes
-                              {:min-size-bytes 1024}))]
-   (let [parsed-batch  (mapv parse request-batch)]
-     (server/batch-respond--single-version
-      ver parsed-batch cert-map))))
-
 (defn- runme-helper
   [total-reqs
    batch-size]
@@ -49,7 +40,10 @@
                       (a/close! batch-ch))))
                 batch-ch))
 
-            (respond [request-batch] (respond-batch request-batch ver cert-map))]
+            (respond [request-batch]
+              (let [{:keys [replies rejected response-failed]}
+                    (server/batch-respond request-batch cert-map)]
+                (- (count replies) rejected response-failed)))]
 
 
       (-> (crit/quick-benchmark
@@ -60,8 +54,10 @@
                  parallelism 4]
 
              (a/pipeline-blocking parallelism out-ch (map respond) batch-ch)
-             ;; Drain the output channel to ensure all work is completed
-             (a/<!! (a/into [] out-ch)))
+             ;; Count successful replies without retaining all response packets.
+             (let [completed (a/<!! (a/reduce + 0 out-ch))]
+               (assert (= total-reqs completed))
+               completed))
            {})
           (select-keys [:mean :variance :tail-quantile :lower-q :upper-q])
           (assoc :total-reqs total-reqs

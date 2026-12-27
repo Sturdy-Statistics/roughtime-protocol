@@ -2,6 +2,7 @@
   (:require
    [clojure.test :refer [deftest is testing]]
    [roughtime-protocol.sig :as sig]
+   [roughtime-protocol.srep :as srep]
    [roughtime-protocol.util :as u]
    [roughtime-protocol.sign :as sign]
    [roughtime-protocol.request :as rq]
@@ -10,104 +11,54 @@
 
 (set! *warn-on-reflection* true)
 
-(defn run-test [ver]
-  (testing (format "Running batched round-trips with version 0x%08x" ver)
-    (let [lt!!     (sign/gen-ed25519-kp)
-          lt-pub   (.getPublic lt!!)
-          lt-prv!! (.getPrivate lt!!)
-
-          public-key (-> lt-pub sign/public-key->raw-pub32)
-
-          cert-map   (server/mint-new-certificate-map lt-prv!!)]
-
-      (letfn [(req [_]
-                (rq/make-request
-                 {:ver [ver] :msg-size 1024 :public-key public-key}))
-
-              (parse [^bytes request-bytes]
-                (rq/parse-request request-bytes
-                                  {:min-size-bytes 1024}))
-
-              (exch [^bytes request-bytes ^bytes response-bytes]
-                (client/response->exchange
-                 {:request-bytes   request-bytes
-                  :response-bytes  {:bytes response-bytes}
-                  :server-map      {:public-key (u/bytes->b64 public-key)}}))]
-
-        (let [request-batch (mapv req (range 100))
-
-              parsed-batch  (mapv parse request-batch)
-
-              resp-batch    (server/batch-respond--single-version
-                             ver parsed-batch cert-map)
-
-              exch-batch    (mapv exch request-batch resp-batch)  ]
-
-          ;; NB this throws on validation failure
-          (doseq [exchange exch-batch]
-            (is (= :ok (client/validate-response exchange)))))))
-    :ok))
+(defn- check-batch-roundtrip [versions]
+  (let [lt (sign/gen-ed25519-kp)
+        public (sign/public-key->raw-pub32 (.getPublic lt))
+        certs (server/mint-new-certificate-map (.getPrivate lt))
+        requests (mapv #(rq/make-request {:ver [%] :msg-size 1024 :public-key public}) versions)
+        {:keys [replies rejected response-failed]}
+        (server/batch-respond requests certs {:min-size-bytes 1024})]
+    (is (= [0 0] [rejected response-failed]))
+    (is (= (count requests) (count replies)))
+    ;; A shuffled reply would fail nonce or Merkle proof verification.
+    (doseq [i (range (count requests))]
+      (let [exchange (client/response->exchange
+                      {:request-bytes (requests i)
+                       :response-bytes {:bytes (replies i)}
+                       :server-map {:public-key (u/bytes->b64 public)}})]
+        (is (= :ok (client/validate-response exchange))
+            (str "Validation failed for request at index " i))))))
 
 (deftest batched-response-roundtrip
-
-  (doseq [ver [0x00 0x80000008 0x8000000b 0x8000000c]]
-   (is (= :ok (run-test ver)))))
+  (doseq [v [0x00 0x80000008 0x8000000b 0x8000000c]]
+    (testing (u/long->hex v)
+      (check-batch-roundtrip (repeat 100 v)))))
 
 (deftest multi-version-batch-test
-  (testing "batch-respond handles a mix of protocol versions and maintains order"
-    (let [versions [0x00 0x80000003 0x80000004 0x80000006 0x80000008
-                    0x80000009 0x8000000a 0x8000000b 0x8000000c]
-          lt!!     (sign/gen-ed25519-kp)
-          lt-pub   (.getPublic lt!!)
-          lt-prv!! (.getPrivate lt!!)
-          public-key (-> lt-pub sign/public-key->raw-pub32)
-          cert-map   (server/mint-new-certificate-map lt-prv!!)
-
-          ;; 1. Generate a batch with mixed versions
-          request-batch (mapv (fn [i]
-                                (let [ver (nth versions (mod i (count versions)))]
-                                  (rq/make-request
-                                   {:ver [ver] :msg-size 1024 :public-key public-key})))
-                              (range 128))
-
-          ;; 2. Process the entire batch at once
-          response-batch (server/batch-respond request-batch cert-map)]
-
-      (is (= (count request-batch) (count response-batch))
-          "Response batch size should match request batch size")
-
-      ;; 3. Validate each response against its original request
-      (doseq [i (range (count request-batch))]
-        (let [req-bytes (nth request-batch i)
-              res-bytes (nth response-batch i)
-              exchange (client/response->exchange
-                        {:request-bytes   req-bytes
-                         :response-bytes  {:bytes res-bytes}
-                         :server-map      {:public-key (u/bytes->b64 public-key)}})]
-
-          ;; If the order was preserved, this validation will succeed.
-          ;; If responses were shuffled, the nonce/merkle-path validation will fail.
-          (is (= :ok (client/validate-response exchange))
-              (str "Validation failed for request at index " i)))))))
+  (let [versions [0x00 0x80000003 0x80000004 0x80000006 0x80000008
+                  0x80000009 0x8000000a 0x8000000b 0x8000000c]]
+    (check-batch-roundtrip (take 128 (cycle versions)))))
 
 (deftest single-request-only-drafts
   (let [lt (sign/gen-ed25519-kp)
         certs (server/mint-new-certificate-map (.getPrivate lt))
         pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))
-        batch-version server/batch-respond--single-version
+        build-srep srep/srep-bytes
         sign-srep sig/sign-srep
         v1 0x80000001
         v2 0x80000002
         v3 0x80000003
         v8 0x80000008]
-    (testing "Single-request drafts are also skipped by the lower-level batch API"
+    (testing "An explicit batch skips single-request drafts even with just one input"
       (doseq [version [v1 v2]]
-        (let [req (rq/parse-request (rq/make-request {:ver [version]}))]
-          (is (= [nil nil] (batch-version version [req req] certs))))))
+        (let [req (rq/make-request {:ver [version]})]
+          (is (= {:replies [nil] :rejected 1 :response-failed 0}
+                 (server/batch-respond [req] certs))))))
     (testing "Only the negotiated version matters, even with several offers"
       (let [requests [(rq/make-request {:ver [v1 v2]})
                       (rq/make-request {:ver [v1 v2 v3]})]]
-        (is (= [false true] (mapv bytes? (server/batch-respond requests certs))))))
+        (is (= {:replies [false true] :rejected 1 :response-failed 0}
+               (update (server/batch-respond requests certs) :replies #(mapv bytes? %))))))
     (doseq [[versions expected] [[[v1 v8 v2 v8] [nil v8 nil v8]]
                                  [[v2 0 v1 v3 v2 0] [nil 0 nil v3 nil 0]]
                                  [[v1 v2 v1 v2] [nil nil nil nil]]]]
@@ -115,18 +66,18 @@
         (let [requests (mapv #(rq/make-request {:ver [%]}) versions)
               groups (atom [])
               signatures (atom 0)
-              replies (with-redefs [server/batch-respond--single-version
-                                    (fn [version batch cert-map]
-                                      (swap! groups conj version)
-                                      (batch-version version batch cert-map))
-                                    sig/sign-srep
-                                    (fn [srep key]
-                                      (swap! signatures inc)
-                                      (sign-srep srep key))]
-                        (server/batch-respond requests certs))
+              {:keys [replies rejected response-failed]}
+              (with-redefs [srep/srep-bytes (fn [root opts]
+                                              (swap! groups conj (:version opts))
+                                              (build-srep root opts))
+                            sig/sign-srep (fn [srep key]
+                                            (swap! signatures inc)
+                                            (sign-srep srep key))]
+                (server/batch-respond requests certs))
               served (set (remove nil? expected))]
-          (is (= served (set @groups))
-              "Only batchable versions enter the per-version responder")
+          (is (= (count (filter nil? expected)) rejected))
+          (is (zero? response-failed))
+          (is (= served (set @groups)) "Only batchable versions produce SREP")
           (is (= (count served) @signatures) "One signature per served version")
           (is (= (count requests) (count replies)))
           (doseq [[i version] (map-indexed vector expected)]
@@ -144,8 +95,10 @@
         requests (mapv #(rq/make-request {:ver [%]}) [0x80000001 0x80000008 0x80000002 0])
         errors (atom [])
         ;; Missing the draft-08 certificate is a server error. Google still works.
-        replies (server/batch-respond requests (dissoc certs 0x80000008)
-                                      {:on-batch-error (fn [v ex] (swap! errors conj [v ex]))})]
+        {:keys [replies rejected response-failed]}
+        (server/batch-respond requests (dissoc certs 0x80000008)
+                              {:on-error (fn [v ex] (swap! errors conj [v ex]))})]
+    (is (= [2 1] [rejected response-failed]))
     (is (= [false false false true] (mapv bytes? replies)))
     (is (= [0x80000008] (mapv first @errors)))
     (is (instance? Exception (second (first @errors))))))
@@ -169,19 +122,11 @@
                            v2-req      ;; 4: Single-request only
                            junk-req]   ;; 5: Parse Error
 
-            responses (server/batch-respond request-batch cert-map)]
-
-        (is (= 6 (count responses)) "Batch size must be preserved")
-
-        (testing "Specific slots are nil or valid"
-          (is (some? (nth responses 0)) "Index 0 should be a valid response")
-          (is (nil?  (nth responses 1)) "Index 1 (junk) should be nil")
-          (is (nil?  (nth responses 2)) "Index 2 (v1) should be nil")
-          (is (some? (nth responses 3)) "Index 3 should be a valid response")
-          (is (nil?  (nth responses 4)) "Index 4 (v2) should be nil")
-          (is (nil?  (nth responses 5)) "Index 5 (junk) should be nil"))))
+            result (server/batch-respond request-batch cert-map)]
+        (is (= {:replies [true false false true false false] :rejected 4 :response-failed 0}
+               (update result :replies #(mapv bytes? %))))))
 
     (testing "A batch of entirely junk requests"
       (let [junk-batch [junk-req nil junk-req (byte-array 0) junk-req]
-            responses  (server/batch-respond junk-batch cert-map)]
-        (is (= [nil nil nil nil nil] responses))))))
+            result (server/batch-respond junk-batch cert-map)]
+        (is (= {:replies [nil nil nil nil nil] :rejected 5 :response-failed 0} result))))))

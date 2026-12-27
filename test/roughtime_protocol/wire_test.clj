@@ -16,9 +16,10 @@
 
 (defn- respond [request-bytes]
   (let [lt (sign/gen-ed25519-kp)
-        cert-map (server/mint-new-certificate-map (.getPrivate lt))]
+        cert-map (server/mint-new-certificate-map (.getPrivate lt))
+        {[reply] :replies} (server/respond {:request-bytes request-bytes :cert-map cert-map})]
     {:request-bytes request-bytes
-     :response-bytes {:bytes (server/respond {:request-bytes request-bytes :cert-map cert-map})}
+     :response-bytes {:bytes reply}
      :server-map {:public-key (:b64 (sign/format-public-key (.getPublic lt)))}
      :online-key (:online-prv!! cert-map)}))
 
@@ -139,12 +140,12 @@
   (let [certs (server/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))
         google (request/make-request {:ver [0]})
         raw (request/make-request-msg {:ver [0x80000008]})
-        ietf (packet/encode-packet raw)]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Missing ROUGHTIM header"
-                          (server/respond {:request-bytes raw :cert-map certs})))
-    (is (= [true false false true]
-           (mapv bytes? (server/batch-respond [google raw (packet/encode-packet google) ietf]
-                                               certs))))))
+        ietf (packet/encode-packet raw)
+        requests [google raw (packet/encode-packet google) ietf]]
+    (is (= {:replies [nil] :rejected 1 :response-failed 0}
+           (server/respond {:request-bytes raw :cert-map certs})))
+    (is (= {:replies [true false false true] :rejected 2 :response-failed 0}
+           (update (server/batch-respond requests certs) :replies #(mapv bytes? %))))))
 
 (deftest duplicate-version-offers-in-a-batch
   (let [certs (server/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))
@@ -152,7 +153,8 @@
         v11 0x8000000b
         requests (mapv #(request/make-request {:ver %})
                        [[v10] [v10 v10] [v10 v11 v10] [v11 v10]])]
-    (is (= [true false false true] (mapv bytes? (server/batch-respond requests certs))))))
+    (is (= {:replies [true false false true] :rejected 2 :response-failed 0}
+           (update (server/batch-respond requests certs) :replies #(mapv bytes? %))))))
 
 (deftest response-layout-by-version
   (doseq [v config/supported-versions]

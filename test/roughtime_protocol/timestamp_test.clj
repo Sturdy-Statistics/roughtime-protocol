@@ -116,7 +116,7 @@
         ;; client verification, independently of the server's signing policy.
         fixture {:request-bytes req :cert-map (dissoc certs :validity-micros)}
         exchange (fn [us]
-                   (let [reply (at-micros us #(server/respond fixture))]
+                   (let [{[reply] :replies} (at-micros us #(server/respond fixture))]
                      (client/response->exchange
                       {:request-bytes req :response-bytes {:bytes reply}
                        :server-map {:public-key pub}})))]
@@ -133,15 +133,19 @@
         certs (at-micros start #(server/mint-new-certificate-map
                                  (.getPrivate lt) {:expires-in-seconds 1}))
         packet (request/make-request {:ver [0x80000008]})
-        single #(server/respond {:request-bytes packet :cert-map certs})
-        batch #(server/batch-respond [packet packet] certs)]
+        errors (atom [])
+        on-error (fn [v ex] (swap! errors conj [v (ex-message ex)]))
+        single #(server/respond {:request-bytes packet :cert-map certs :on-error on-error})
+        batch #(server/batch-respond [packet packet] certs {:on-error on-error})]
     (doseq [us [start (dec end)]]
-      (is (bytes? (at-micros us single)))
-      (is (every? bytes? (at-micros us batch))))
+      (is (= [true] (mapv bytes? (:replies (at-micros us single)))))
+      (is (= [true true] (mapv bytes? (:replies (at-micros us batch))))))
+    (is (empty? @errors))
     (let [calls (atom 0)]
       (with-redefs [sig/sign-srep (fn [& _] (swap! calls inc) (byte-array 64))]
         (doseq [us [(dec start) end (inc end) (+ end time/micros-per-second)]]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"outside the signing window"
-                                (at-micros us single)))
-          (is (= [nil nil] (at-micros us batch))))
+          (reset! errors [])
+          (is (= {:replies [nil] :rejected 0 :response-failed 1} (at-micros us single)))
+          (is (= {:replies [nil nil] :rejected 0 :response-failed 2} (at-micros us batch)))
+          (is (= (repeat 2 [0x80000008 "Midpoint outside the signing window"]) @errors)))
         (is (zero? @calls))))))

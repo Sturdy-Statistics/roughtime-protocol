@@ -36,14 +36,15 @@
                             :msg-size 1024
                             :public-key public-key})
 
-                rsp-bytes (server/respond {:request-bytes req-bytes
-                                           :cert-map cert-map})
+                {:keys [replies rejected response-failed]}
+                (server/respond {:request-bytes req-bytes :cert-map cert-map})
 
                 exchange  (client/response->exchange
                            {:request-bytes   req-bytes
-                            :response-bytes  {:bytes rsp-bytes}
+                            :response-bytes  {:bytes (first replies)}
                             :server-map      {:public-key (u/bytes->b64 public-key)}})]
 
+            (is (= [1 0 0] [(count replies) rejected response-failed]))
             ;; validate-response throws on failure, so assert it doesn't throw
             (assert-not-throws! "Response validation should not throw"
                                 #(client/validate-response exchange))

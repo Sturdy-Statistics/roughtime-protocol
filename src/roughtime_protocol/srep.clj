@@ -126,7 +126,8 @@
         _ (when-some [[start end] validity-micros]
             (when-not (and (<= start us) (< us end))
               (throw (ex-info "Midpoint outside the signing window"
-                              {:midpoint-micros us :validity-micros validity-micros}))))
+                              {:reason ::outside-signing-window
+                               :midpoint-micros us :validity-micros validity-micros}))))
         args {:radi-bytes (radius-bytes opts)
               :midp-bytes (time/timestamp-bytes (time/micros->timestamp version us))
               :root (have bytes? root)}]

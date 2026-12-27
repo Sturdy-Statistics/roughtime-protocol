@@ -59,6 +59,8 @@
     (is (= index (get-in exchange [:parsed "INDX"])))
     (is (= :ok (client/validate-response exchange)))))
 
+(def ^:private rejected-single {:replies [nil] :rejected 1 :response-failed 0})
+
 (deftest identity-survives-online-key-renewal
   ;; Use the default JCA provider as well as the library's Bouncy Castle keys.
   (let [lt (.generateKeyPair (java.security.KeyPairGenerator/getInstance "Ed25519"))
@@ -71,7 +73,8 @@
     (is (not= (:online-prv!! original) (:online-prv!! renewed)))
     (doseq [certs [original renewed]]
       (is (util/bytes= expected (:srv certs)))
-      (check-reply public req (server/respond {:request-bytes req :cert-map certs}) 0))))
+      (let [{[reply] :replies} (server/respond {:request-bytes req :cert-map certs})]
+        (check-reply public req reply 0)))))
 
 (deftest select-long-term-identity
   (let [{:keys [public other certs]} (identity-fixture)
@@ -83,43 +86,43 @@
               absent (request/make-request {:ver [v]})
               unknown (request/make-request {:ver [v] :public-key other})]
           (doseq [req [matching absent]]
-            (check-reply public req (respond req) 0))
-          (is (nil? (respond unknown)))
-          (is (nil? (server/respond {:request-bytes matching :cert-map (dissoc certs :srv)}))
+            (check-reply public req (first (:replies (respond req))) 0))
+          (is (= rejected-single (respond unknown)))
+          (is (= rejected-single (server/respond {:request-bytes matching :cert-map (dissoc certs :srv)}))
               "A supplied SRV cannot be matched without a cached identity")
           (doseq [size [0 28 36]]
-            (is (nil? (respond (with-srv v (byte-array size)))))))))
+            (is (= rejected-single (respond (with-srv v (byte-array size)))))))))
     (testing "earlier drafts treat SRV as an unknown extension"
       (doseq [v [0 0x80000008 0x80000009]]
         (let [req (with-srv v (byte-array 4))]
-          (check-reply public req (respond req) 0)
-          (check-reply public req (first (server/batch-respond [req] certs)) 0))))))
+          (doseq [result [(respond req) (server/batch-respond [req] certs)]]
+            (check-reply public req (first (:replies result)) 0)))))))
 
 (deftest mixed-identity-batches
   (let [{:keys [public other certs]} (identity-fixture)]
     (doseq [v [0x8000000a 0x8000000b 0x8000000c]]
       (let [req #(request/make-request {:ver [v] :public-key %})
             requests [(req other) (req public) (with-srv v (byte-array 4)) (req nil) (req other)]
-            parsed (mapv request/parse-request requests)]
-        (doseq [replies [(server/batch-respond requests certs)
-                         (server/batch-respond--single-version v parsed certs)]]
-          (is (= [false true false true false] (mapv bytes? replies)))
-          (doseq [[index pos] [[0 1] [1 3]]]
-            (check-reply public (requests pos) (replies pos) index)
-            (is (= 32 (alength ^bytes (get-in (packet/decode-packet (replies pos) {:min-size-bytes 0})
-                                               [:message "PATH"])))
-                "Only the two accepted requests contribute leaves")))))))
+            {:keys [replies rejected response-failed]} (server/batch-respond requests certs)]
+        (is (= [3 0] [rejected response-failed]))
+        (is (= [false true false true false] (mapv bytes? replies)))
+        (doseq [[index pos] [[0 1] [1 3]]]
+          (check-reply public (requests pos) (replies pos) index)
+          (is (= 32 (alength ^bytes (get-in (packet/decode-packet (replies pos) {:min-size-bytes 0})
+                                             [:message "PATH"])))
+              "Only the two accepted requests contribute leaves"))))))
 
 (deftest rejected-requests-do-no-signing-work
   (let [{:keys [other certs]} (identity-fixture)
         wrong (request/make-request {:ver [0x80000009 0x8000000c] :public-key other})
         requests [wrong (with-srv 0x8000000b (byte-array 0)) (with-srv 0x8000000a (byte-array 36))]
         calls (atom [])
+        on-error (fn [_ _] (swap! calls conj :error))
         spy (fn [label f] (fn [& args] (swap! calls conj label) (apply f args)))]
     (with-redefs [merkle/build-all (spy :tree merkle/build-all)
                   sig/sign-srep (spy :signature sig/sign-srep)
                   srv/srv-value (spy :rehash srv/srv-value)]
-      (is (nil? (server/respond {:request-bytes wrong :cert-map certs})))
-      (is (= [nil nil nil] (server/batch-respond requests certs
-                                                {:on-batch-error (fn [_ _] (swap! calls conj :error))})))
+      (is (= rejected-single (server/respond {:request-bytes wrong :cert-map certs :on-error on-error})))
+      (is (= {:replies [nil nil nil] :rejected 3 :response-failed 0}
+             (server/batch-respond requests certs {:on-error on-error})))
       (is (empty? @calls)))))

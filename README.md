@@ -36,7 +36,7 @@ moved the nonce outside `SREP`, allowing a group of requests to share a signatur
 
 Use `server/respond` for a single request. `server/batch-respond` always skips
 requests negotiated as draft 01 or 02, even if a version has only one request
-in the batch. Other versions keep their original positions in the result.
+in the batch. Every request keeps its original position in `:replies`.
 
 IETF draft 00 is unversioned and has no separate implementation.
 Drafts 05 and 07 are disabled.
@@ -47,8 +47,9 @@ Drafts 05 and 07 are disabled.
 `SRV` value under `:srv`. Renewing the online key keeps that identity.
 For [draft 10](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-10#section-6.2)
 and later supported formats, this single-identity server accepts requests
-that omit `SRV` or match that value. A malformed or unmatched `SRV` yields
-`nil`, including when a manually assembled certificate map lacks `:srv`.
+that omit `SRV` or match that value. A malformed or unmatched `SRV` counts
+as a rejection and leaves a `nil` reply slot. This includes a supplied
+`SRV` when a manually assembled certificate map lacks `:srv`.
 Earlier versions ignore the tag. Batch replies retain their input positions,
 and only accepted requests contribute to the tree.
 
@@ -189,8 +190,9 @@ The example iterates across all supported protocol versions.
                       :public-key public-key})
 
           ;; respond to request (serial; done by server)
-          rsp-bytes (server/respond {:request-bytes req-bytes
+          result    (server/respond {:request-bytes req-bytes
                                      :cert-map cert-map})
+          rsp-bytes (first (:replies result))
 
           ;; wrap request/response in an exchange (done by client)
           exchange  (client/response->exchange
@@ -311,52 +313,36 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
   )
 ```
 
-### respond to a single request
+### Respond to requests
+
+Both entry points now return the same result map. Pass the full request
+bytes and the map from `server/mint-new-certificate-map`.
+
 ```clj
-(defn respond
-  "Respond to a single RoughTime request.
+;; A single request, including drafts 01 and 02
+(server/respond {:request-bytes packet :cert-map cert-map})
 
-   Depending on the version, this is either a full Roughtime **packet**
-   (with ROUGHTIM header), or a bare RoughTime **message**.
-
-   ARGS
-
-    :request-bytes - the full request (packet or message, depending on version).
-    :cert-map - a map containing:
-      - :online-prv!! ↦ online private key
-      - :srv ↦ 32-byte identifier of the long-term public key
-      - {every supported version} ↦ DELE cert compatible with that version
-
-   Returns bytes on success or nil for an unmatched or malformed SRV.
-   Other request validation errors throw."
-  [{:keys [^bytes request-bytes
-           cert-map min-size-bytes max-size-bytes]}]
-  )
+;; A batch of drafts [01 08 02 08]
+(server/batch-respond packets cert-map)
+;; => {:replies [nil reply-1 nil reply-2] :rejected 2 :response-failed 0}
 ```
 
-### respond to a batch of requests
-```clj
-(defn batch-respond
-  "Respond to a batch of RoughTime requests, which may ask for different versions.
+- `:replies` holds one slot per input, in order. Each slot contains the
+  bytes to send or `nil`. For a single request, use `(first (:replies result))`.
+- `:rejected` counts invalid requests, unmatched selectors and requests for
+  drafts 01 and 02 in batch mode. This policy also applies to a batch of one.
+- `:response-failed` counts eligible requests for which the delegation
+  was missing or the signed midpoint was outside the signing window.
 
-   ARGS
+Each accepted version group shares one signature. A failure in one group
+leaves other groups intact. Both functions accept the size limits below
+and an optional `:on-error` function called with the version and exception
+once per failed group. Supply options in the request map for `respond` or
+in a third argument map for `batch-respond`. Unexpected exceptions propagate.
 
-    `request-batch` - vec of full request bytes (packet or message).
-    :cert-map - a map containing:
-      - :online-prv!! ↦ online private key
-      - :srv ↦ 32-byte identifier of the long-term public key
-      - {every supported version} ↦ DELE cert compatible with that version
-
-   Returns a vector in request order. Invalid requests, SRV mismatches
-   and drafts 01 and 02 receive nil. An optional :on-batch-error function receives the version
-   and exception if processing that version fails."
-  [request-batch cert-map & {:keys [min-size-bytes max-size-bytes on-batch-error]}]
-  )
-```
-
-For example, a batch of drafts `[01 08 02 08]` returns
-`[nil reply-1 nil reply-2]`. The two draft-08 replies share one signature.
-Match replies to requests before filtering out `nil` entries.
+When upgrading, read the result map in place of raw bytes or a bare vector.
+Use `batch-respond` for all batches, including those with one version.
+The per-version helper is now private and `:on-error` replaces `:on-batch-error`.
 
 ## Compatibility Notes
 
@@ -403,8 +389,8 @@ begin at the exact mint time and stops at the earliest encoded expiration.
 Drafts 08 and later round that expiration down to a whole second.
 
 `server/respond` and `server/batch-respond` check the window when sampling
-the midpoint. Outside it, a single request raises `ExceptionInfo` and a
-batch leaves the affected replies `nil`. If you assemble a certificate map
+the midpoint. Outside it, each affected request counts as a response
+failure and has a `nil` reply slot. If you assemble a certificate map
 yourself, include `:validity-micros` to enable this check.
 
 For explicit inputs, `srep/srep-bytes` takes `:midp` in Unix seconds for IETF

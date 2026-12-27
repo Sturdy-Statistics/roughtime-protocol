@@ -29,10 +29,6 @@
               (rq/make-request
                {:ver [ver] :msg-size 1024 :public-key public-key}))
 
-            (parse [^bytes request-bytes]
-              (rq/parse-request request-bytes
-                                {:min-size-bytes 1024}))
-
             (exch [^bytes request-bytes ^bytes response-bytes]
               (client/response->exchange
                {:request-bytes   request-bytes
@@ -42,19 +38,16 @@
       (let [batch-size    128
             request-batch (mapv req (range batch-size))
 
-            parsed-batch  (mapv parse request-batch)
-
             n         100
             t0        (System/nanoTime)
-            _         (dotimes [_ (dec n)] (server/batch-respond--single-version
-                                            ver parsed-batch cert-map))
-            resp-batch    (server/batch-respond--single-version
-                           ver parsed-batch cert-map)
+            _         (dotimes [_ (dec n)] (server/batch-respond request-batch cert-map))
+            resp-batch (:replies (server/batch-respond request-batch cert-map))
             t1        (System/nanoTime)
             respond-us (nanos->micros (quot (- t1 t0) (* n batch-size)))
 
             exch-batch    (mapv exch request-batch resp-batch)  ]
 
+        (assert (= batch-size (count exch-batch)))
         (doseq [exchange exch-batch]
           (client/validate-response exchange))
         {:response-time-us respond-us}))))

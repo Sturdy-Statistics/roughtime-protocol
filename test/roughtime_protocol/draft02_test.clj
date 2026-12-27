@@ -28,7 +28,7 @@
                          (client/response->exchange {:request-bytes req
                                                      :response-bytes {:bytes reply}
                                                      :server-map {:public-key pub}}))
-              reply (server/respond {:request-bytes req :cert-map certs})
+              {[reply] :replies} (server/respond {:request-bytes req :cert-map certs})
               parsed (:parsed (exchange reply))
               opts {:chosen-version version :request-packet req :nonce nonce
                     :online-prv (:online-prv!! certs) :cert-bytes (get certs version)}

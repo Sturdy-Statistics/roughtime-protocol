@@ -16,23 +16,25 @@
   (let [lt (sign/gen-ed25519-kp)
         certs (server/mint-new-certificate-map (.getPrivate lt))
         requests (mapv #(request/make-request {:ver [version] :msg-size (first %)}) cases)
-        batch (server/batch-respond requests certs opts)]
-    (is (= (count cases) (count batch)))
+        {:keys [replies rejected response-failed]} (server/batch-respond requests certs opts)]
+    (is (= (count cases) (count replies)))
+    (is (= (count (filter second cases)) rejected))
+    (is (zero? response-failed))
     (doseq [[i [size error]] (map-indexed vector cases)]
       (testing (str "version " version ", message bytes " size ", limits " opts)
         (let [req (requests i)
               parsed (outcome #(request/parse-request req opts))
-              single (outcome #(server/respond (assoc opts :request-bytes req :cert-map certs)))]
+              single (server/respond (assoc opts :request-bytes req :cert-map certs))]
           (is (= (+ size (if (zero? version) 0 12)) (alength ^bytes req)))
           (if error
             (do
               (is (and (string? parsed) (re-find error parsed)) (str parsed))
-              (is (and (string? single) (re-find error single)) (str single))
-              (is (nil? (batch i))))
+              (is (= {:replies [nil] :rejected 1 :response-failed 0} single))
+              (is (nil? (replies i))))
             (do
               (is (= size (:message-len parsed)) (str parsed))
-              (is (bytes? single))
-              (is (bytes? (batch i))))))))))
+              (is (bytes? (first (:replies single))))
+              (is (bytes? (replies i))))))))))
 
 (deftest default-request-limits
   (check-sizes 0 {} [[1012 #"smaller"] [1020 #"smaller"] [1024 nil]
@@ -51,7 +53,7 @@
   (testing "the packet floor still applies when a caller lowers the message minimum"
     (check-sizes 0 {:min-size-bytes 1012} [[1012 #"smaller"] [1024 nil]]))
   (testing "the low-level decoder can still read short responses"
-    (let [reply (server/respond {:request-bytes (request/make-request {})
-                                 :cert-map (server/mint-new-certificate-map
-                                            (.getPrivate (sign/gen-ed25519-kp)))})]
+    (let [certs (server/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))
+          {[reply] :replies} (server/respond {:request-bytes (request/make-request {})
+                                             :cert-map certs})]
       (is (< (:packet-len (packet/decode-packet reply {:min-size-bytes 0})) 1024)))))
