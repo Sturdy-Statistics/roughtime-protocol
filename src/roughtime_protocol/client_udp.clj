@@ -1,14 +1,29 @@
 (ns roughtime-protocol.client-udp
-  (:require
-   [clojure.string :as string])
   (:import
    (java.net DatagramSocket DatagramPacket
              InetSocketAddress
              InetAddress Inet4Address
-             SocketTimeoutException)
+             SocketTimeoutException URI URISyntaxException)
    (java.util Arrays)))
 
 (set! *warn-on-reflection* true)
+
+(defn parse-address
+  "Parse host:port or [IPv6]:port without a DNS lookup. Return the unbracketed
+  :host and numeric :port or throw ExceptionInfo for an invalid endpoint."
+  [address]
+  (let [^URI uri (when (string? address)
+                   (try (URI. (str "udp://" address))
+                        (catch URISyntaxException _ nil)))
+        ^String host (some-> uri .getHost)
+        port (some-> uri .getPort)]
+    ;; The entire input must be the authority, without credentials or a path.
+    (when-not (and host (= address (.getRawAuthority uri))
+                   (nil? (.getRawUserInfo uri)) (<= 1 port 65535))
+      (throw (ex-info "Invalid UDP address. Expected host:port or [IPv6]:port with port 1–65535."
+                      {:address address})))
+    {:host (if (.startsWith host "[") (subs host 1 (dec (count host))) host)
+     :port port}))
 
 (defn- resolve-host
   "Resolve host:port to a concrete InetSocketAddress (prefers IPv4 if available)."
@@ -18,15 +33,11 @@
         pick  (or ipv4 (first addrs))]
     (InetSocketAddress. ^InetAddress pick port)))
 
-(defn- resolve-server [server]
-  (let [uri           (->> server
-                           :addresses
-                           (filter #(= (:protocol %) "udp"))
-                           first
-                           :address)
-        [host port']  (string/split uri #":")
-        port          (Long/parseLong port')]
-    (resolve-host host port)))
+(defn- resolve-server [{:keys [addresses]}]
+  (if-let [endpoint (first (filter #(= "udp" (:protocol %)) addresses))]
+    (let [{:keys [host port]} (parse-address (:address endpoint))]
+      (resolve-host host port))
+    (throw (ex-info "No UDP address configured for server" {:addresses addresses}))))
 
 (defn send-udp-once
   "Send req bytes to addr and attempt to receive one reply within timeout-ms.

@@ -52,6 +52,18 @@ that omit `SRV` or match that value. A malformed or unmatched `SRV` yields
 Earlier versions ignore the tag. Batch replies retain their input positions,
 and only accepted requests contribute to the tree.
 
+### UDP destinations
+
+The client uses the first `:addresses` entry with `:protocol "udp"`.
+Use a DNS name or IPv4 address followed by a port, such as
+`time.example:2002` or `127.0.0.1:2002`. Enclose IPv6 literals in brackets,
+as in `[::1]:2002`. Ports range from 1 to 65535.
+
+`roughtime-protocol.client-udp/parse-address` checks the syntax without
+resolving the name and returns a map such as `{:host "::1" :port 2002}`.
+An invalid address or a server without a UDP entry raises `ExceptionInfo`
+before a lookup or send.
+
 ### Client decoding
 
 `client/response->exchange` decodes a request's `VER` as a vector, even for
