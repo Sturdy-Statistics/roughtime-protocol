@@ -98,6 +98,17 @@
     (catch clojure.lang.ExceptionInfo ex
       (or (:field (ex-data ex)) (ex-message ex)))))
 
+(deftest typed-version-selection
+  ;; Our server falls back to the typed format for these offers. Change only
+  ;; the signed server list to simulate a peer that also supports draft 07.
+  (doseq [offers [[0x80000007] [0x80000005 0x80000007]]]
+    (testing (str "offered " offers)
+      (let [reply (respond (request/make-request {:ver offers}))
+            versions (e/u32-list->bytes [0x80000007 config/fiducial-version])
+            skipped (edited-reply reply ["SREP" "VERS"] versions)]
+        (is (= :ok (result reply)) "No shared version permits a fallback")
+        (is (= "VER" (result skipped)) "The server skipped a shared version")))))
+
 (defn- wrong-framing [version ^bytes datagram]
   ;; Change only the envelope, leaving the original TLV and signatures intact.
   (if (zero? version)

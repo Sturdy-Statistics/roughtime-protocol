@@ -42,11 +42,15 @@
         (when outer (invalid! ["VER"] "belongs only in SREP for this version"))
         (when-not (= 1 (required response ["TYPE"]))
           (invalid! ["TYPE"] "must be 1 in a response"))
-        (let [versions (required response ["SREP" "VERS"])]
+        (let [versions (required response ["SREP" "VERS"])
+              offered (set (get request "VER"))]
           (when-not (and (<= 1 (count versions) 32)
                          (apply < versions)
                          (some #{v} versions))
-            (invalid! ["SREP" "VERS"] "must list 1 to 32 increasing versions including VER"))))
+            (invalid! ["SREP" "VERS"] "must list 1 to 32 increasing versions including VER"))
+          ;; Allow an unoffered fallback only when the two lists have no overlap.
+          (when (and (not (contains? offered v)) (some offered versions))
+            (invalid! ["SREP" "VER"] "must select a shared version when one is available"))))
 
       signed
       (invalid! ["SREP" "VER"] "belongs at the top level for this version"))))

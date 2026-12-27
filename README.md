@@ -77,6 +77,13 @@ checks the framing and required fields for the response version before
 verifying the signatures and Merkle proof. Unknown extensions remain available as bytes.
 Verification uses the original request and signed bytes, including extensions.
 
+For typed replies (`0x8000000c`), the client compares the request's `VER`
+with the server's signed `SREP.VERS`. If the lists overlap, the client
+requires the server to select a shared version. If they have no overlap,
+the client accepts a [fallback](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.1.1)
+only when it supports the returned version and all other checks pass.
+Earlier response formats have no signed list to compare.
+
 The implementation has been tested against external test vectors for the following versions:
 
 - **Version 0 (Google)** — Cloudflare test vectors
