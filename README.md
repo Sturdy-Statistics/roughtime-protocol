@@ -47,6 +47,11 @@ number and `VERS` is the server's list. When decoding messages directly,
 use `(tlv/decode-rt-message-recursive message :request)` for requests.
 The one-argument form decodes responses.
 
+Call `client/validate-response` before using `client/process-time`. The client
+checks the required fields for the response version before verifying the
+signatures and Merkle proof. Unknown extensions remain available as bytes.
+Verification uses the original request and signed bytes, including extensions.
+
 The implementation has been tested against external test vectors for the following versions:
 
 - **Version 0 (Google)** — Cloudflare test vectors
@@ -363,7 +368,10 @@ Pass `{:version v}` to `cert/check-cert-expiration` for the certificate's versio
 The default radius is ten seconds. Google and drafts 00–07 encode this as
 10,000,000 microseconds in `RADI`. Draft 08 and later encode it as 10 seconds.
 An explicit `:radi` in `srep/srep-bytes` is a positive uint32 in the version's
-wire units. For comparisons, `client/process-time` returns `:radi-micros`
+wire units. [Draft 10](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-10#section-6.2.5)
+and [draft 11](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-11#section-6.2.5)
+require at least three seconds. The [typed format](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.2.5)
+requires a nonzero radius. For comparisons, `client/process-time` returns `:radi-micros`
 in the same units as `:midp-micros` for every version.
 
 The clock uses 86,400-second days. An explicit leap second in an MJD

@@ -146,6 +146,11 @@
       (empty? client-vers)
       (throw (ex-info "VER must contain at least one uint32 entry" {}))
 
+      ;; A versioned request needs a versioned response, even when the
+      ;; offer also includes our internal Google identifier.
+      (zero? chosen-ver)
+      (throw (ex-info "VER cannot select Google" {:VER client-vers}))
+
       ;; version 1 not released yet.  placeholder for logic
       (= 1 chosen-ver)
       (throw (ex-info "Unknown VER tag" {:VER client-vers
@@ -161,6 +166,15 @@
       :else
       {:client-vers client-vers
        :chosen-ver chosen-ver})))
+
+(defn minimum-radius
+  "Minimum RADI on the wire. Drafts 10 and 11 require three seconds.
+  The typed format requires a nonzero value. Earlier drafts specify no minimum."
+  [version]
+  (case version
+    (0x8000000a 0x8000000b) 3
+    0x8000000c 1
+    0))
 
 (defn merkle-leaf-data
   [version nonce request-bytes]

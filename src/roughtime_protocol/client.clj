@@ -7,6 +7,7 @@
    [roughtime-protocol.merkle     :as merkle]
    [roughtime-protocol.packet     :as packet]
    [roughtime-protocol.request    :as request]
+   [roughtime-protocol.response-fields :as fields]
    [roughtime-protocol.client-udp :as udp]
    [roughtime-protocol.sig        :as sig]
    [roughtime-protocol.sign       :as sign]))
@@ -25,7 +26,7 @@
 
 (defn response->exchange
   [{:keys [^bytes request-bytes
-           ^bytes response-bytes
+           response-bytes
            server-map]}]
   (let [resp (-> (:bytes response-bytes)
                  (packet/decode-packet {:min-size-bytes 0})
@@ -51,43 +52,6 @@
     (response->exchange {:request-bytes req-raw
                          :response-bytes resp-raw
                          :server-map server-map})))
-
-(defn- get-nonces-helper
-  [exchange]
-  (let [ ;;IETF v1-v2: inside SREP
-        v1 (get-in exchange [:parsed "SREP" "NONC"])
-        ;; IETF v3-v15: top-level
-        v2 (get-in exchange [:parsed "NONC"])]
-    (cond
-      ;; prefer later
-      (some? v2) v2
-      ;; legacy IETF
-      (some? v1) v1
-      ;; google version doesn't have it
-      :else nil)))
-
-(defn- get-nonces
-  [exchange]
-  (let [;; NONC location in response changes with version
-        returned  (get-nonces-helper exchange)
-        ;; request always has NONC at top level
-        original  (get-in exchange [:request "NONC"])]
-    {:nonce-orig original
-     :nonce-returned returned}))
-
-(defn- get-version
-  [exchange]
-  (let [;;IETF v1-v11: top-level
-        v1 (get-in exchange [:parsed "VER"])
-        ;; IETF v12-v15: inside SREP
-        v2 (get-in exchange [:parsed "SREP" "VER"])]
-    (cond
-      ;; prefer later
-      (some? v2) v2
-      ;; legacy ITEF
-      (some? v1) v1
-      ;; google version implicit
-      :else 0x00)))
 
 (defn- get-signed-data
   "Don't use :parsed here because we need the raw, original, bytes
@@ -130,12 +94,9 @@
         ;; ROOT always inside SREP
         root-returned (get-in exchange [:parsed "SREP" "ROOT"])
 
-        ;; NONC location depends on version
-        {:keys [nonce-orig nonce-returned]} (get-nonces exchange)
-
         ;; Merkle leaf data depends on version
         leaf-data     (compat/merkle-leaf-data chosen-version
-                                               nonce-orig
+                                               (get-in exchange [:request "NONC"])
                                                (:request-bytes exchange))
 
         opts          (merge (compat/merkle-opts chosen-version)
@@ -147,12 +108,6 @@
                                             :root root-returned}
                                            opts)]
 
-    (when (and nonce-returned          ;not all versions return a NONC
-               (not (util/bytes= nonce-orig nonce-returned)))
-      (throw (ex-info "Invalid nonce"
-                      {:orig (util/bytes->hex-string nonce-orig)
-                       :returned (util/bytes->hex-string nonce-returned)})))
-
     (when-not (:ok root-ok?)
       (throw (ex-info "Failed ROOT check"
                       {:returned (util/bytes->hex-string root-returned)
@@ -161,11 +116,12 @@
   :ok)
 
 (defn validate-response
+  "Check the version-specific fields, signed bytes, proof and validity period.
+  Return :ok on success or throw ExceptionInfo on validation failure."
   [exchange & {:keys [overrides]}]
-  (let [ ;; signed data (bytes)
+  (let [ver (fields/validate! exchange)
+        ;; signed data (bytes)
         {:keys [srep-bytes dele-bytes]} (get-signed-data exchange)
-        ;; version
-        ver          (get-version exchange)
         ;; signatures
         dele-sig     (get-in exchange [:parsed "CERT" "SIG"])
         srep-sig     (get-in exchange [:parsed "SIG"])
@@ -208,7 +164,7 @@
   "Report whole Unix seconds, plus the precise Unix midpoint and radius
    in microseconds for interval comparisons."
   [exchange]
-  (let [version (get-version exchange)
+  (let [version (fields/version (:parsed exchange))
         {:keys [maxt midp]} (get-timestamps exchange version)
         midp-seconds (time/micros->seconds midp)
         local-time (:now exchange)]

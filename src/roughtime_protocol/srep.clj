@@ -1,5 +1,6 @@
 (ns roughtime-protocol.srep
   (:require
+   [roughtime-protocol.compat :as compat]
    [roughtime-protocol.config :as config]
    [roughtime-protocol.util   :refer [now-micros]]
    [roughtime-protocol.time   :as time]
@@ -18,9 +19,11 @@
   ^bytes [{:keys [version] :as opts}]
   (let [radi (if (contains? opts :radi)
                (:radi opts)
-               (time/seconds->radius version (radi-seconds)))]
-    (when-not (and (integer? radi) (<= 1 radi 0xffffffff))
-      (throw (ex-info "RADI must be a positive uint32" {:radi radi})))
+               (time/seconds->radius version (radi-seconds)))
+        minimum (max 1 (compat/minimum-radius version))]
+    (when-not (and (integer? radi) (<= minimum radi 0xffffffff))
+      (throw (ex-info (str "RADI must be a uint32 of at least " minimum)
+                      {:version version :radi radi})))
     (e/long->uint32-le radi)))
 
 ;;; Google protocol and IETF v0

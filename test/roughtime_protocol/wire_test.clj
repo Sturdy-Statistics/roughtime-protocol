@@ -48,7 +48,8 @@
                                 ["SREP" "EXTN"])))))
 
 (deftest request-version-lists
-  (doseq [offers [[config/fiducial-version] [0x80000008 config/fiducial-version]]]
+  (doseq [offers [[config/fiducial-version] [0x80000008 config/fiducial-version]
+                  [0x80000005 0x80000007]]] ; no overlap, server can choose another version
     (testing (str "offered " offers)
       (let [exchange (-> (request/make-request {:ver offers}) respond client/response->exchange)
             srep (get-in exchange [:parsed "SREP"])]
@@ -62,10 +63,114 @@
 (deftest request-framing-follows-the-negotiated-format
   (let [packet (request/make-request {:ver config/supported-versions})]
     (is (= (alength packet) (:packet-len (packet/decode-packet packet))))
-    (is (= config/supported-versions (:client-vers (request/parse-request packet))))))
+    (is (= config/supported-versions (:client-vers (request/parse-request packet))))
+    (is (= :ok (client/validate-response (client/response->exchange (respond packet)))))))
 
 (deftest response-ver-remains-a-single-word
   (let [versions (e/u32-list->bytes [0x80000008 config/fiducial-version])]
     (doseq [message [{"VER" versions} {"SREP" (tlv/encode-rt-message {"VER" versions})}]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"requires exactly 4 bytes"
                             (tlv/decode-rt-message-recursive message))))))
+
+(defn- change-field
+  "Change one field in the wire message. nil removes the field."
+  [message [tag & more] value]
+  (cond
+    more (update message tag #(-> % tlv/decode-rt-message
+                                  (change-field more value) tlv/encode-rt-message))
+    (nil? value) (dissoc message tag)
+    :else (assoc message tag value)))
+
+(defn- edited-reply [reply path value]
+  (let [{:keys [packet-len message]}
+        (packet/decode-packet (get-in reply [:response-bytes :bytes]) {:min-size-bytes 0})
+        changed (change-field message path value)
+        ;; Keep the signature valid when exercising the contents of SREP.
+        signed (if (and (= "SREP" (first path)) (get changed "SREP"))
+                 (assoc changed "SIG" (sig/sign-srep (get changed "SREP") (:online-key reply)))
+                 changed)
+        bytes (cond-> (tlv/encode-rt-message signed) packet-len packet/encode-packet)]
+    (assoc-in reply [:response-bytes :bytes] bytes)))
+
+(defn- result [reply]
+  (try
+    (client/validate-response (client/response->exchange reply))
+    (catch clojure.lang.ExceptionInfo ex
+      (or (:field (ex-data ex)) (ex-message ex)))))
+
+(deftest response-layout-by-version
+  (doseq [v config/supported-versions]
+    (testing (format "version 0x%08x" v)
+      (let [reply (respond (request/make-request {:ver [v]}))
+            nonce-path (if (#{0x80000001 0x80000002} v) ["SREP" "NONC"] ["NONC"])
+            ver-path (if (= v 0x8000000c) ["SREP" "VER"] ["VER"])]
+        (is (= :ok (result reply)))
+        (when (pos? v)
+          (is (= "NONC" (result (edited-reply reply nonce-path nil))))
+          (is (= "VER" (result (edited-reply reply ver-path nil)))))
+        (when (< v 0x8000000c)
+          (is (= :ok (result (edited-reply reply ["TYPE"] nil)))))))))
+
+(deftest typed-response-fields
+  (let [reply (respond (request/make-request {:ver [config/fiducial-version]}))
+        ver config/fiducial-version]
+    (doseq [[path value] [[["TYPE"] nil]
+                          [["TYPE"] (e/long->uint32-le 0)]
+                          [["NONC"] (byte-array 32)]
+                          [["SREP" "RADI"] nil]
+                          [["SREP" "RADI"] (e/long->uint32-le 0)]
+                          [["SREP" "VER"] (e/long->uint32-le 0x80000008)]
+                          [["SREP" "VER"] (e/long->uint32-le 0x800000ff)]
+                          [["VER"] (e/long->uint32-le ver)]
+                          [["SREP" "VERS"] nil]]]
+      (testing (str path)
+        (is (= (peek path) (result (edited-reply reply path value))))))
+    (doseq [versions [[] [0x80000008] [ver ver] [ver 0x80000008]
+                      (range 0x80000001 0x80000022)]]
+      (testing (str "invalid VERS " versions)
+        (is (= "VERS" (result (edited-reply reply ["SREP" "VERS"] (e/u32-list->bytes versions)))))))
+    (is (= :ok (result (edited-reply reply ["SREP" "VERS"] (e/u32-list->bytes [ver])))))))
+
+(deftest version-specific-radius
+  (doseq [[v minimum] [[0x8000000a 3] [0x8000000b 3] [0x8000000c 1]]]
+    (let [reply (respond (request/make-request {:ver [v]}))
+          with-radius #(edited-reply reply ["SREP" "RADI"] (e/long->uint32-le %))]
+      (is (= :ok (result (with-radius minimum))))
+      (is (= "RADI" (result (with-radius (dec minimum))))))))
+
+(deftest malformed-fields-fail-before-verification
+  (let [reply (respond (request/make-request {:ver [config/fiducial-version]}))
+        unexpected (fn [& _] (throw (ex-info "Reached signature verification" {})))]
+    (with-redefs [sig/verify-srep? unexpected
+                  sig/verify-dele? unexpected]
+      (doseq [path [["SIG"] ["INDX"] ["PATH"] ["CERT"] ["CERT" "SIG"] ["CERT" "DELE"]
+                    ["CERT" "DELE" "MINT"] ["CERT" "DELE" "MAXT"] ["CERT" "DELE" "PUBK"]
+                    ["SREP"] ["SREP" "MIDP"] ["SREP" "ROOT"] ["SREP" "RADI"]
+                    ["SREP" "VER"] ["SREP" "VERS"] ["NONC"] ["TYPE"]]]
+        (testing (str "missing " path)
+          (is (= (peek path) (result (edited-reply reply path nil))))))
+      (doseq [[path value] [[["SIG"] (byte-array 60)]
+                            [["CERT" "SIG"] (byte-array 68)]
+                            [["CERT" "DELE" "PUBK"] (byte-array 28)]
+                            [["SREP" "ROOT"] (byte-array 64)]
+                            [["SREP" "MIDP"] (byte-array 4)]
+                            [["SREP" "RADI"] (byte-array 8)]
+                            [["TYPE"] (byte-array 8)]
+                            [["NONC"] (byte-array 64)]
+                            [["PATH"] (byte-array 4)]
+                            [["PATH"] (byte-array (* 33 32))]
+                            [["INDX"] (e/long->uint32-le 1)]]]
+        (testing (str "malformed " path)
+          (is (= (peek path) (result (edited-reply reply path value)))))))))
+
+(deftest misplaced-response-fields
+  (doseq [[v from to] [[0x80000002 ["SREP" "NONC"] ["NONC"]]
+                       [0x80000003 ["NONC"] ["SREP" "NONC"]]
+                       [0x8000000b ["VER"] ["SREP" "VER"]]
+                       [0x8000000c ["SREP" "VER"] ["VER"]]]]
+    (let [reply (respond (request/make-request {:ver [v]}))
+          field (peek from)
+          raw (raw-response reply)
+          value (if (= 1 (count from)) (get raw field)
+                    (get (tlv/decode-rt-message (get raw "SREP")) field))]
+      (is (= field (result (-> reply (edited-reply from nil) (edited-reply to value))))))))

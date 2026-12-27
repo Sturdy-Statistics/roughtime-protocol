@@ -142,6 +142,13 @@
 (def ^:private request-decoders
   (assoc decoders "VER" e/bytes->u32-list))
 
+(defn- decode-field [decoders tag value]
+  (try
+    ((get decoders tag identity) value)
+    (catch clojure.lang.ExceptionInfo ex
+      (throw (ex-info (str "Invalid " tag " field (" (ex-message ex) ")")
+                      (assoc (ex-data ex) :field tag) ex)))))
+
 (defn decode-rt-message-recursive
   "Decode fields and nested messages, preserving unknown tags as bytes.
   Pass :request to decode the top-level VER as a vector of offers.
@@ -151,7 +158,7 @@
    (let [fields (case role :request request-decoders :response decoders)]
      (into {}
            (for [[k v] msg
-                 :let [decoded ((get fields k identity) v)]]
+                 :let [decoded (decode-field fields k v)]]
              [k (if (recursive-tags k)
                   (decode-rt-message-recursive decoded)
                   decoded)])))))

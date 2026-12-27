@@ -154,6 +154,11 @@
                    (srep/srep-bytes (byte-array 32) {:version 0x80000006}))))))
 
 (deftest srep-validations
+  (testing "drafts 10 and 11 require a radius of at least three seconds"
+    (doseq [v [0x8000000a 0x8000000b]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"RADI"
+                            (srep/srep-bytes (byte-array 32) {:version v :radi 2})))
+      (is (bytes? (srep/srep-bytes (byte-array 32) {:version v :radi 3})))))
   (testing "fails when VERS doesn't include VER"
     ;; Pass a dummy 32-byte root to trigger validation checks
     (is (thrown? clojure.lang.ExceptionInfo

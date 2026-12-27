@@ -1,0 +1,94 @@
+(ns roughtime-protocol.response-fields
+  "Version-specific checks on decoded fields, before signature and proof verification."
+  (:require
+   [clojure.string :as str]
+   [roughtime-protocol.compat :as compat]
+   [roughtime-protocol.config :as config]
+   [roughtime-protocol.util :as u]))
+
+(set! *warn-on-reflection* true)
+
+(defn- invalid! [path reason]
+  (throw (ex-info (str (str/join "." path) " " reason)
+                  {:field (peek path) :path path})))
+
+(defn- required [response path]
+  (or (get-in response path) (invalid! path "is missing from the response")))
+
+(defn- require-bytes [response path size]
+  (let [value (required response path)]
+    (when-not (and (bytes? value) (= size (alength ^bytes value)))
+      (invalid! path (str "must contain " size " bytes")))
+    value))
+
+(defn version
+  "Read the selected version. Only Google uses an implicit version."
+  [response]
+  (or (get-in response ["SREP" "VER"]) (get response "VER") 0))
+
+(defn- validate-version [request response v]
+  (let [outer (get response "VER")
+        signed (get-in response ["SREP" "VER"])]
+    (cond
+      (zero? v)
+      (when (or outer signed (contains? request "VER"))
+        (invalid! ["VER"] "must identify an IETF version"))
+
+      (not (contains? config/supported-versions-set v))
+      (invalid! (if signed ["SREP" "VER"] ["VER"]) "is unsupported")
+
+      (= v 0x8000000c)
+      (do
+        (when outer (invalid! ["VER"] "belongs only in SREP for this version"))
+        (when-not (= 1 (required response ["TYPE"]))
+          (invalid! ["TYPE"] "must be 1 in a response"))
+        (let [versions (required response ["SREP" "VERS"])]
+          (when-not (and (<= 1 (count versions) 32)
+                         (apply < versions)
+                         (some #{v} versions))
+            (invalid! ["SREP" "VERS"] "must list 1 to 32 increasing versions including VER"))))
+
+      signed
+      (invalid! ["SREP" "VER"] "belongs at the top level for this version"))))
+
+(defn- validate-nonce [request response v]
+  ;; Google does not require an echo, but some servers supply one.
+  (when (or (pos? v) (contains? response "NONC"))
+    (let [path (if (#{0x80000001 0x80000002} v) ["SREP" "NONC"] ["NONC"])
+          nonce (require-bytes response path (compat/required-nonce-length v))]
+      (when-not (u/bytes= (get request "NONC") nonce)
+        (invalid! path "does not match the request nonce")))))
+
+(defn- validate-proof-fields [response v]
+  (let [size (:hash-size (compat/merkle-opts v))
+        path (required response ["PATH"])
+        index (required response ["INDX"])]
+    (require-bytes response ["SREP" "ROOT"] size)
+    ;; A zero-length PATH is valid for the single leaf at index zero.
+    (when-not (and (bytes? path) (zero? (mod (alength ^bytes path) size))
+                   (<= (alength ^bytes path) (* 32 size)))
+      (invalid! ["PATH"] (str "must contain at most 32 whole " size "-byte hashes")))
+    (when-not (zero? (bit-shift-right index (quot (alength ^bytes path) size)))
+      (invalid! ["INDX"] "is out of range for PATH"))))
+
+(defn validate!
+  "Check the wire layout of an exchange and return the version to verify."
+  [{:keys [request parsed]}]
+  (required parsed ["SREP"])
+  (required parsed ["CERT"])
+  (required parsed ["CERT" "DELE"])
+  (require-bytes parsed ["SIG"] 64)
+  (require-bytes parsed ["CERT" "SIG"] 64)
+  (require-bytes parsed ["CERT" "DELE" "PUBK"] 32)
+  ;; The TLV decoder has already checked the widths of scalar fields.
+  (required parsed ["CERT" "DELE" "MINT"])
+  (required parsed ["CERT" "DELE" "MAXT"])
+  (required parsed ["SREP" "MIDP"])
+  (let [v (version parsed)
+        radius (required parsed ["SREP" "RADI"])]
+    (validate-version request parsed v)
+    (when (< radius (compat/minimum-radius v))
+      (invalid! ["SREP" "RADI"] "is below the minimum for this version"))
+    (validate-nonce request parsed v)
+    (validate-proof-fields parsed v)
+    v))

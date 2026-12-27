@@ -46,6 +46,8 @@
              ["empty version list" (with-versions []) #"VER must contain"]
              ["framed request with legacy nonce and no version"
               {"NONC" (byte-array 64)} #"Missing VER"]
+             ["framed request cannot select a bare Google reply"
+              {"NONC" (byte-array 64) "VER" (e/u32-list->bytes [0])} #"VER cannot select Google"]
              ["duplicate versions" (with-versions [fiducial-version fiducial-version])
               #"VER must be strictly ascending"]
              ["descending versions" (with-versions [fiducial-version 0x80000008])
