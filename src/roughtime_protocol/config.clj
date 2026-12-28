@@ -41,101 +41,81 @@
    :rfc    {:dele (.getBytes "Roughtime v1 delegation signature\0" "US-ASCII")
             :srep (.getBytes "Roughtime v1 response signature\0" "US-ASCII")}})
 
+;; Preserve the historical :version labels, even on Google presets that
+;; inherited an IETF label. Only :version-no determines the request.
+(defn- udp-preset [name address version version-no public-key]
+  {:name name
+   :addresses [{:protocol "udp" :address address}]
+   :version version
+   :version-no version-no
+   :supported-versions nil
+   :msg-size 1024
+   :public-key-type "ed25519"
+   :public-key public-key})
+
 (def ecosystem
-  {
-   "Cloudflare-goog"
-   { ;; https://github.com/cloudflare/roughtime/
-    :name "Cloudflare-Roughtime"
-    :version "Google-Roughtime"
-    :version-no 0x00
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519",
-    :public-key "0GD7c3yP8xEc4Zl2zeuN2SlLvDVVocjsPSL8/Rl/7zg="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.cloudflare.com:2003" } ] }
+  "Static UDP presets. :version-no selects the wire format. See the README
+   for the operator sources to check before updating a public key."
+  (let [int08h-key "AW5uAoTSTDfG5NfY1bTh08GUnOqlRb+HVhbJ3ODJvsE="
+        txryan-key "iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA="
+        sturdy-key "NqIjwLopQn6yQChtE21Mb97dAbAPe5UOuTa0tOakgD8="]
+    {"Cloudflare-goog"
+     (udp-preset "Cloudflare-Roughtime" "roughtime.cloudflare.com:2003"
+                 "Google-Roughtime" 0 "0GD7c3yP8xEc4Zl2zeuN2SlLvDVVocjsPSL8/Rl/7zg=")
 
-   "int08h"
-   { ;; https://github.com/int08h/roughenough
-    :name "int08h-Roughtime"
-    :version "IETF-Roughtime"
-    :version-no 0x8000000c
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "AW5uAoTSTDfG5NfY1bTh08GUnOqlRb+HVhbJ3ODJvsE="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.int08h.com:2002"}]}
+     "int08h"
+     (udp-preset "int08h-Roughtime" "roughtime.int08h.com:2002"
+                 "IETF-Roughtime" 0x8000000c int08h-key)
+     "int08h-goog"
+     (udp-preset "int08h-Roughtime" "roughtime.int08h.com:2002"
+                 "IETF-Roughtime" 0 int08h-key)
 
-   "int08h-goog"
-   { ;; https://github.com/int08h/roughenough
-    :name "int08h-Roughtime"
-    :version "IETF-Roughtime"
-    :version-no 0x00
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "AW5uAoTSTDfG5NfY1bTh08GUnOqlRb+HVhbJ3ODJvsE="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.int08h.com:2002"}]}
+     "roughtime.se"
+     (udp-preset "roughtime.se" "roughtime.se:2002"
+                 "IETF-Roughtime" 0x8000000c "S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI=")
 
-   "roughtime.se"
-   { ;; https://roughtime.se
-    :name "roughtime.se"
-    :version "IETF-Roughtime"
-    :version-no 0x8000000c
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.se:2002"}]}
+     "TXRyan"
+     (udp-preset "time.txryan.com" "time.txryan.com:2002"
+                 "IETF-Roughtime" 0x8000000c txryan-key)
+     "TXRyan-goog"
+     (udp-preset "time.txryan.com" "time.txryan.com:2002"
+                 "Google-Roughtime" 0 txryan-key)
+     "TXRyan-v1"
+     (udp-preset "time.txryan.com" "time.txryan.com:5319"
+                 "IETF-Roughtime" 1 txryan-key)
 
-   "TXRyan"
-   {
-    :name "time.txryan.com"
-    :version "IETF-Roughtime"
-    :version-no 0x8000000c
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA="
-    :addresses [ {:protocol "udp"
-                  :address "time.txryan.com:2002"}]}
+     "SturdyStatistics"
+     (udp-preset "Sturdy-Statistics" "roughtime.sturdystatistics.com:2002"
+                 "IETF-Roughtime" 0x8000000c sturdy-key)
+     "SturdyStatistics-goog"
+     (udp-preset "Sturdy-Statistics" "roughtime.sturdystatistics.com:2002"
+                 "IETF-Roughtime" 0 sturdy-key)
+     "SturdyStatistics-v1"
+     (udp-preset "Sturdy-Statistics" "roughtime.sturdystatistics.com:5319"
+                 "IETF-Roughtime" 1 sturdy-key)
 
-   "TXRyan-goog"
-   {
-    :name "time.txryan.com"
-    :version "Google-Roughtime"
-    :version-no 0x00
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA="
-    :addresses [ {:protocol "udp"
-                  :address "time.txryan.com:2002"}]}
+     "TimeNL"
+     (udp-preset "TimeNL-Roughtime" "rough.time.nl:5319"
+                 "IETF-Roughtime" 1 "v2CievhgKsxzlWPwIkYFUXeA51Akhkv5uhJCj1/kbiY=")
+     "Alastyr"
+     (udp-preset "roughtime.alastyr.com" "roughtime.alastyr.com:5319"
+                 "IETF-Roughtime" 1 "uCfmrGsDiTLMBZdC13UrVpoirLyB734mYUAOoqSy9Vs=")
+     "GNPK"
+     (udp-preset "roughtime.gnpk.zip" "roughtime.gnpk.zip:5319"
+                 "IETF-Roughtime" 1 "nfvS0Ds8q3bSIgwDmnNn+xPUj68K5W4upHuJIJ/QrSM=")
 
-   "SturdyStatistics"
-   {
-    :name "Sturdy-Statistics"
-    :version "IETF-Roughtime"
-    :version-no 0x8000000c
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "NqIjwLopQn6yQChtE21Mb97dAbAPe5UOuTa0tOakgD8="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.sturdystatistics.com:2002"}]}
-
-   "SturdyStatistics-goog"
-   {
-    :name "Sturdy-Statistics"
-    :version "IETF-Roughtime"
-    :version-no 0x00
-    :supported-versions nil
-    :msg-size 1024
-    :public-key-type "ed25519"
-    :public-key "NqIjwLopQn6yQChtE21Mb97dAbAPe5UOuTa0tOakgD8="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.sturdystatistics.com:2002"}]}
-   })
+     "teax"
+     (udp-preset "time.teax.dev" "time.teax.dev:2002"
+                 "IETF-Roughtime" 0x8000000c "84pMADvKUcSOq5RNbVRjVrjiU16Dxo2XV2Qkm+4DRTg=")
+     "Inutile-FR"
+     (udp-preset "Inutile-Roughtime-FR" "fr.ntp.inutile.pro:2002"
+                 "IETF-Roughtime" 0x8000000c "caVakKYAW26s2mDSfY21nI1ctN/w3kPBL8oGRAqLxRg=")
+     "Inutile-ES"
+     (udp-preset "Inutile-Roughtime-ES" "es.ntp.inutile.pro:2002"
+                 "IETF-Roughtime" 0x8000000c "/z+14WcSjMU4evfyQoMKU8GGa5KSF9sW69tu3c+KBXs=")
+     "Inutile-UK"
+     (udp-preset "Inutile-Roughtime-UK" "uk.ntp.inutile.pro:2002"
+                 "IETF-Roughtime" 0x8000000c "bUjS5xMA6FBRQzhriEs71uyQu0+JDf/TeZ0IFNTdJZ0=")
+     "Inutile-US"
+     (udp-preset "Inutile-Roughtime-US" "us.ntp.inutile.pro:2002"
+                 "IETF-Roughtime" 0x8000000c "V7hnCRDc7iR2uv0VrmGu37Yn3ovdHjcDW8oiFGC7hh4=")}))

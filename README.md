@@ -194,8 +194,38 @@ The implementation has been tested against external test vectors for the followi
 
 Tests for versions **0**, **8**, and **11** include **batched (Merkle tree) responses**.
 
-Live checks have verified Google replies from Cloudflare, int08h and TXRyan,
-and typed draft replies from roughtime.se and int08h.
+### Preset key sources
+
+[`config/ecosystem`](src/roughtime_protocol/config.clj) maps each preset name
+to a UDP endpoint, a wire version and a pinned Ed25519 public key. For example,
+`(config/ecosystem "TimeNL")` selects RFC v1 on UDP 5319. Use `:version-no`
+for the wire version. Each preset requests a 1,024-byte message before framing.
+
+| Preset names | Public key source |
+| --- | --- |
+| `TimeNL` | [SIDN Labs](https://nts.time.nl/) |
+| `Alastyr` | [Alastyr](https://ntp.alastyr.com/roughtime.html) publishes separate keys for the two ports. Use the RFC v1 key for 5319. |
+| `GNPK` | [GNPK](https://gnpk.zip/ntp#roughtime) |
+| `teax` | [time.teax.dev](https://time.teax.dev/) |
+| `Inutile-FR` | [TXT for fr.ntp.inutile.pro](https://dns.google/resolve?name=fr.ntp.inutile.pro&type=TXT) |
+| `Inutile-ES` | [TXT for es.ntp.inutile.pro](https://dns.google/resolve?name=es.ntp.inutile.pro&type=TXT) |
+| `Inutile-UK` | [TXT for uk.ntp.inutile.pro](https://dns.google/resolve?name=uk.ntp.inutile.pro&type=TXT) |
+| `Inutile-US` | [TXT for us.ntp.inutile.pro](https://dns.google/resolve?name=us.ntp.inutile.pro&type=TXT) |
+| `SturdyStatistics`, `SturdyStatistics-goog`, `SturdyStatistics-v1` | [Sturdy Statistics](https://roughtime.sturdystatistics.com/) publishes the key used on both 2002 and 5319. |
+| `TXRyan`, `TXRyan-goog`, `TXRyan-v1` | [Tanner Ryan](https://time.txryan.com/) |
+| `Cloudflare-goog` | [Cloudflare](https://developers.cloudflare.com/time-services/roughtime/usage/) |
+| `int08h`, `int08h-goog` | [int08h](https://www.int08h.com/post/public-roughtime-server/) |
+| `roughtime.se` | [roughtime.se](https://roughtime.se/) |
+
+On 2026-12-28 we compared the eight new keys and two reused keys in
+[Tanner Ryan's directory](https://github.com/tannerryan/roughtime/blob/a4f1de06713632630a9353a5c5712f618bdfa455/ecosystem.json)
+with the operator publications. For Inutile, each region has its own
+DNSSEC-validated TXT record. We verified the Sturdy Statistics key on
+UDP 5319 directly, since the directory lists only port 2002 for that server.
+
+Pin updates are manual. Before changing a pin, compare all 32 bytes with
+the operator's publication and verify a signed reply on the intended port
+with the requested version. The client fetches no pins at runtime.
 
 ### Cloudflare preset
 

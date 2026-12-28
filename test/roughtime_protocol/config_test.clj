@@ -1,6 +1,8 @@
 (ns roughtime-protocol.config-test
-  (:require [clojure.test :refer [deftest is]]
-            [roughtime-protocol.config :as config]))
+  (:require [clojure.test :refer [deftest is testing]]
+            [roughtime-protocol.client :as client]
+            [roughtime-protocol.config :as config]
+            [roughtime-protocol.request :as request]))
 
 (deftest cloudflare-google-only
   (is (not (contains? config/ecosystem "Cloudflare")))
@@ -10,3 +12,38 @@
     (is (= "0GD7c3yP8xEc4Zl2zeuN2SlLvDVVocjsPSL8/Rl/7zg=" (:public-key server)))
     (is (= [{:protocol "udp" :address "roughtime.cloudflare.com:2003"}]
            (:addresses server)))))
+
+(deftest verified-udp-presets
+  ;; Check each reviewed pin against its own endpoint, including each region.
+  (doseq [[alias address version key]
+          [["TimeNL" "rough.time.nl:5319" 1
+            "v2CievhgKsxzlWPwIkYFUXeA51Akhkv5uhJCj1/kbiY="]
+           ["Alastyr" "roughtime.alastyr.com:5319" 1
+            "uCfmrGsDiTLMBZdC13UrVpoirLyB734mYUAOoqSy9Vs="]
+           ["GNPK" "roughtime.gnpk.zip:5319" 1
+            "nfvS0Ds8q3bSIgwDmnNn+xPUj68K5W4upHuJIJ/QrSM="]
+           ["TXRyan-v1" "time.txryan.com:5319" 1
+            (:public-key (config/ecosystem "TXRyan"))]
+           ["SturdyStatistics-v1" "roughtime.sturdystatistics.com:5319" 1
+            (:public-key (config/ecosystem "SturdyStatistics"))]
+           ["teax" "time.teax.dev:2002" 0x8000000c
+            "84pMADvKUcSOq5RNbVRjVrjiU16Dxo2XV2Qkm+4DRTg="]
+           ["Inutile-FR" "fr.ntp.inutile.pro:2002" 0x8000000c
+            "caVakKYAW26s2mDSfY21nI1ctN/w3kPBL8oGRAqLxRg="]
+           ["Inutile-ES" "es.ntp.inutile.pro:2002" 0x8000000c
+            "/z+14WcSjMU4evfyQoMKU8GGa5KSF9sW69tu3c+KBXs="]
+           ["Inutile-UK" "uk.ntp.inutile.pro:2002" 0x8000000c
+            "bUjS5xMA6FBRQzhriEs71uyQu0+JDf/TeZ0IFNTdJZ0="]
+           ["Inutile-US" "us.ntp.inutile.pro:2002" 0x8000000c
+            "V7hnCRDc7iR2uv0VrmGu37Yn3ovdHjcDW8oiFGC7hh4="]]]
+    (testing alias
+      (let [server (config/ecosystem alias)]
+        (when (is (some? server))
+          (is (= [{:protocol "udp" :address address}] (:addresses server)))
+          (is (= "ed25519" (:public-key-type server)))
+          (is (= key (:public-key server)))
+          (is (= 1024 (:msg-size server)))
+          (is (= version (:version-no server)))
+          (let [packet (client/build-request-packet server nil)]
+            (is (= 1036 (alength packet)))
+            (is (= version (:version (request/parse-request packet))))))))))
