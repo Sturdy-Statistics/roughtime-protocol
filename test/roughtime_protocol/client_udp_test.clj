@@ -11,7 +11,8 @@
   (let [server {:addresses [(endpoint "127.0.0.1:2002")]}
         receive (fn [from opts]
                   (binding [udp/*retry-context* (assoc udp/*retry-context* :peers (atom {}))]
-                    (with-redefs [udp/send-udp-once (fn [_ _ ^long _ms] {:from from :bytes (byte-array 1)})]
+                    (with-redefs [udp/send-udp-once (fn [_ _ _ _]
+                                                      {:sent-ns 0 :reply {:from from :bytes (byte-array 1)}})]
                       (:from (udp/send-udp server (byte-array 1) (assoc opts :retries 0))))))
         other-port (InetSocketAddress. "127.0.0.1" 5319)
         other-ip (InetSocketAddress. "127.0.0.2" 2002)]

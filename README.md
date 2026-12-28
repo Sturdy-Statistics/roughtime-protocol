@@ -146,9 +146,11 @@ and cannot clear prior failures.
 Use `:retries` for the number of additional attempts (default 2) and
 `:timeout-ms` for each receive timeout (default 1000). The optional
 `:max-elapsed-ns` limits waits and retries for the whole query. The client
-checks the budget just before sending and caps the receive timeout at the
-time left, rounded up to whole milliseconds. A skipped retry preserves the
-prior error and backoff. A receive already in progress can still yield a
+checks the budget again after socket setup, just before sending. A skipped
+retry preserves the prior error and backoff. After sending, the client
+caps the receive timeout at the remaining time, rounded up to whole
+milliseconds. If no time remains, it skips the receive.
+A receive already in progress can still yield a
 verified late reply for chain diagnostics. The returned
 `:elapsed-ns` measures from request construction through final decoding,
 including DNS, previous attempts and waits. It excludes the final signature

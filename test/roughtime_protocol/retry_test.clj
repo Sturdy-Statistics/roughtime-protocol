@@ -7,7 +7,7 @@
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.tlv :as tlv])
   (:import (clojure.lang ExceptionInfo)
-           (java.net InetSocketAddress)))
+           (java.net DatagramPacket DatagramSocket DatagramSocketImpl InetSocketAddress SocketTimeoutException)))
 
 (defn- peer []
   (let [key (sign/gen-ed25519-kp)]
@@ -32,10 +32,11 @@
   (let [clock (atom 0)
         sends (atom [])
         advance #(swap! clock + %)
-        send (fn [_ request ^long timeout]
-               (let [step (nth steps (count @sends))]
-                 (swap! sends conj {:at @clock :timeout timeout :request request})
-                 (step request timeout advance)))]
+        send (fn [_ request timeout _deadline]
+               (let [step (nth steps (count @sends))
+                     sent @clock]
+                 (swap! sends conj {:at sent :timeout timeout :request request})
+                 {:sent-ns sent :timeout-ms timeout :reply (step request timeout advance)}))]
     (binding [udp/*retry-context* {:peers (atom {}) :now-ns #(deref clock) :sleep-ns advance}]
       (with-redefs [udp/send-udp-once send]
         (run sends advance)))))
@@ -131,7 +132,9 @@
               sends (atom [])]
           ;; Read zero in await-turn, then resume after the pause.
           (binding [udp/*retry-context* {:peers peers :now-ns #(first (reset-vals! clock pause))}]
-            (with-redefs [udp/send-udp-once (fn [_ _ ^long ms] (swap! sends conj ms) nil)]
+            (with-redefs [udp/send-udp-once (fn [_ _ ms _]
+                                              (swap! sends conj ms)
+                                              {:sent-ns @clock :timeout-ms ms :reply nil})]
               (let [error (error-of #(udp/send-udp server (byte-array 1)
                                                    {:deadline-ns 500000000 :retries 0}))]
                 (is (= (if expected-ms [expected-ms] []) @sends))
@@ -150,12 +153,91 @@
                                   :now-ns #(if (= 1000000000 @clock)
                                              (first (reset-vals! clock 1500000000))
                                              @clock)}]
-      (with-redefs [udp/send-udp-once (fn [_ _ ^long _ms]
-                                        (when (= 1 (swap! sends inc)) (throw failure)))]
+      (with-redefs [udp/send-udp-once (fn [_ _ _ _]
+                                        (swap! sends inc)
+                                        {:sent-ns @clock :error failure})]
         (let [error (error-of #(udp/send-udp server (byte-array 1) {:deadline-ns 1500000000}))]
           (is (identical? failure error)))
         (is (= 1 @sends))
         (is (= {:sent-ns 0 :failures 1} (get @peers (:public-key server))))))))
+
+(defn- test-socket [setup! send! receive!]
+  ;; An inert implementation lets us pause at the socket calls without binding a port.
+  (let [timeout-ms (atom nil)]
+    (proxy [DatagramSocket] [(proxy [DatagramSocketImpl] [] (close []))]
+      (setReceiveBufferSize [_] (setup!))
+      (send [_] (send!))
+      (setSoTimeout [ms] (reset! timeout-ms ms))
+      (receive [packet] (receive! packet @timeout-ms)))))
+
+(deftest socket-setup-and-send-use-the-exchange-budget
+  (let [{:keys [server]} (peer)]
+    (doseq [[deadline setup send-time expected]
+            [[500000000 500000000 0 []]
+             [500000000 100000000 200000000 [[:send 100000000] [:receive 200]]]
+             [500000000 100000000 399999999 [[:send 100000000] [:receive 1]]]
+             [500000000 100000000 400000000 [[:send 100000000]]]
+             [nil 100000000 400000000 [[:send 100000000] [:receive 1000]]]]]
+      (let [clock (atom 0)
+            peers (atom {})
+            events (atom [])
+            socket (test-socket #(swap! clock + setup)
+                                #(do (swap! events conj [:send @clock]) (swap! clock + send-time))
+                                (fn [_ ms]
+                                  (swap! events conj [:receive ms])
+                                  (throw (SocketTimeoutException.))))]
+        (binding [udp/*retry-context* {:peers peers :now-ns #(deref clock)}]
+          (with-redefs [udp/open-socket (constantly socket)]
+            (let [error (error-of #(udp/send-udp server (byte-array 1)
+                                                 {:deadline-ns deadline :retries 0}))]
+              (is (= expected @events))
+              (is (= (get-in expected [1 1]) (:timeout-ms (ex-data error))))
+              (is (= (if (seq expected) 1 0) (:attempts (ex-data error))))
+              (is (= (when (seq expected) {:sent-ns setup :failures 1})
+                     (get @peers (:public-key server)))))))))))
+
+(deftest failed-send-starts-backoff-after-setup
+  (let [{:keys [server]} (peer)
+        clock (atom 0)
+        sends (atom [])
+        failure (java.io.IOException. "Failed send")
+        open (fn []
+               (test-socket #(when (empty? @sends) (swap! clock + 100000000))
+                            #(do (swap! sends conj @clock) (throw failure))
+                            (fn [_ _] (is false "No receive after a failed send"))))]
+    (binding [udp/*retry-context* {:peers (atom {}) :now-ns #(deref clock)
+                                  :sleep-ns #(swap! clock + %)}]
+      (with-redefs [udp/open-socket open]
+        (try
+          (udp/send-udp server (byte-array 1) {:retries 1})
+          (is false "Expected the send error")
+          (catch java.io.IOException ex (is (identical? failure ex))))
+        (is (= [100000000 1100000000] @sends))))))
+
+(deftest zero-timeout-cannot-disable-the-deadline
+  (let [addr (InetSocketAddress. "127.0.0.1" 5319)
+        sends (atom 0)]
+    (binding [udp/*retry-context* {:now-ns (constantly 0)}]
+      (with-redefs [udp/open-socket #(test-socket (constantly nil) (fn [] (swap! sends inc))
+                                                   (fn [_ _] (throw (SocketTimeoutException.))))]
+        (is (thrown? ExceptionInfo (udp/send-udp-once addr (byte-array 1) 0 500000000)))
+        (is (zero? @sends))))))
+
+(deftest raw-udp-call-preserves-its-contract
+  (let [addr (InetSocketAddress. "127.0.0.1" 5319)
+        call (fn [receive!]
+               (with-redefs [udp/open-socket #(test-socket (constantly nil) (constantly nil) receive!)]
+                 (udp/send-udp-once addr (byte-array 1) 100)))
+        reply (call (fn [^DatagramPacket packet ms]
+                      (is (= 100 ms))
+                      (.setSocketAddress packet addr)
+                      (System/arraycopy (byte-array [1 2 3]) 0 (.getData packet) 0 3)
+                      (.setLength packet 3)))]
+    (is (= addr (:from reply)))
+    (is (= [1 2 3] (vec (:bytes reply))))
+    (is (nil? (call (fn [_ _] (throw (SocketTimeoutException.))))))
+    (is (thrown-with-msg? java.io.IOException #"Failed receive"
+                          (call (fn [_ _] (throw (java.io.IOException. "Failed receive"))))))))
 
 (deftest malformed-and-unrelated-signed-replies
   (let [{:keys [server certs]} (peer)
