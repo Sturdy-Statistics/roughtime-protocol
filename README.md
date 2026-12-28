@@ -15,8 +15,9 @@ This library supports UDP only. A timeout never triggers a TCP connection.
 From the companion `roughtime-client` checkout, run `clojure -X:test` for
 the offline suite. With `roughtime-server` alongside the client, run
 `clojure -X:test:loopback` for signed IPv4 and IPv6 exchanges. To exercise
-local protocol changes, check that both applications select
-`{:local/root "../roughtime-protocol"}` in their `deps.edn` files.
+local protocol changes in a companion application, select
+`{:local/root "../roughtime-protocol"}` for this library in that
+application's `deps.edn`.
 The [client examples](https://github.com/Sturdy-Statistics/roughtime-client#rfc-v1-and-typed-drafts)
 show how to check the selected version.
 
@@ -193,12 +194,21 @@ The implementation has been tested against external test vectors for the followi
 
 Tests for versions **0**, **8**, and **11** include **batched (Merkle tree) responses**.
 
-The implementation has also been tested against live traffic for the following versions:
+Live checks have verified Google replies from Cloudflare, int08h and TXRyan,
+and typed draft replies from roughtime.se and int08h.
 
-- **Version 0 (Google)** — Cloudflare, int08h, and TXRyan
-- **Version 8** — Cloudflare
-- **Version 11** — Cloudflare
-- **Version 14** — roughtime.se and int08h
+### Cloudflare preset
+
+Replace the retired `"Cloudflare"` draft preset with `"Cloudflare-goog"` in
+lookups of [`config/ecosystem`](src/roughtime_protocol/config.clj). It uses
+Google version 0 with the same public key and UDP endpoint.
+
+The draft 08 and 11 test vectors above include the request nonce and a
+five-second radius. The live replies we observed on 2026-12-28 omitted
+the required [nonce echo](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-08#section-6.2.3).
+Draft 11 replies also reported a one-second radius, below the
+[three-second minimum](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-11#section-6.2.5).
+The library still supports both drafts and applies the same checks to all servers.
 
 ## Why?
 

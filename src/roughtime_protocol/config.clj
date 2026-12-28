@@ -43,18 +43,6 @@
 
 (def ecosystem
   {
-   "Cloudflare"
-   { ;; https://github.com/cloudflare/roughtime/
-    :name "Cloudflare-Roughtime-2"
-    :version "IETF-Roughtime"
-    :version-no 0x8000000b ;; 0x80000008 also valid
-    :supported-versions nil
-    :msg-size 1012
-    :public-key-type "ed25519",
-    :public-key "0GD7c3yP8xEc4Zl2zeuN2SlLvDVVocjsPSL8/Rl/7zg="
-    :addresses [{:protocol "udp"
-                 :address "roughtime.cloudflare.com:2003" } ] }
-
    "Cloudflare-goog"
    { ;; https://github.com/cloudflare/roughtime/
     :name "Cloudflare-Roughtime"
