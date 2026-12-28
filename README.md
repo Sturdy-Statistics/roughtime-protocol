@@ -12,10 +12,11 @@ wire formats.
 The published 0.3.0 release predates RFC v1 and [exponential backoff](#udp-retries).
 This library supports UDP only. A timeout never triggers a TCP connection.
 
-To exercise this checkout from the sibling `roughtime-client`, run
-`clojure -X:local-protocol:test` there for the offline suite. With
-`roughtime-server` alongside both repositories, run
-`clojure -X:local-protocol:test:loopback` for signed IPv4 and IPv6 exchanges.
+From the companion `roughtime-client` checkout, run `clojure -X:test` for
+the offline suite. With `roughtime-server` alongside the client, run
+`clojure -X:test:loopback` for signed IPv4 and IPv6 exchanges. To exercise
+local protocol changes, check that both applications select
+`{:local/root "../roughtime-protocol"}` in their `deps.edn` files.
 The [client examples](https://github.com/Sturdy-Statistics/roughtime-client#rfc-v1-and-typed-drafts)
 show how to check the selected version.
 
