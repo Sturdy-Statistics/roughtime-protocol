@@ -2,6 +2,7 @@
   (:require
    [clojure.test :refer [deftest is testing]]
    [roughtime-protocol.compat :as compat]
+   [roughtime-protocol.config :as config]
    [roughtime-protocol.endian :as e]
    [roughtime-protocol.tag :as tag]
    [roughtime-protocol.util :as util]))
@@ -13,14 +14,40 @@
     (is (= 0 (compat/choose-version nil))
         "No version tag should result in Google Protocol (0)")
 
+    (is (= 1 (compat/choose-version [1 0x8000000c])))
+    (is (= 0x80000001 (compat/choose-version [0x80000001]))
+        "Draft 01 has its own wire version")
+
     (is (= 0x8000000c (compat/choose-version [0x8000000c]))
-        "Direct match for Draft 15 should work")
+        "Direct match for typed drafts should work")
 
     (is (= 0x8000000c (compat/choose-version [0x99999999]))
-        "No overlap should default to our preferred Draft 15 (0x8000000c)")
+        "No overlap should default to the typed draft (0x8000000c)")
 
     (is (= 0x8000000c (compat/choose-version [0x80000001 0x8000000c]))
-        "Should choose the maximum supported version from the overlap")))
+        "Prefer the latest supported draft when v1 is absent")))
+
+(deftest restricted-server-versions
+  (with-redefs [config/supported-versions [1]
+                config/supported-versions-set #{1}]
+    (is (= 1 (compat/choose-version [1 0x8000000c])))
+    (is (= [1] (compat/advertised-versions 1)))
+    (is (thrown? clojure.lang.ExceptionInfo (compat/validate-and-return-vers nil)))
+    (is (thrown? clojure.lang.ExceptionInfo (compat/choose-version [2])))))
+
+(deftest typed-wire-formats
+  (doseq [v [0x8000000c 1]]
+    (testing (util/long->hex v)
+      (is (= "ZZZZ" (compat/pad-tag v)))
+      (is (= 32 (compat/required-nonce-length v)))
+      (is (= 1 (compat/minimum-radius v)))
+      (is (= :packet (compat/merkle-leaf-data v :nonce :packet)))
+      (is (= {:hash-size 32 :digest :sha-512 :tree-order :natural}
+             (compat/merkle-opts v)))
+      (is (= :ok (compat/validate-type v (e/long->uint32-le 0))))
+      (doseq [bad [nil (e/long->uint32-le 1)]]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"TYPE must be 0"
+                              (compat/validate-type v bad)))))))
 
 (deftest nonce-validation
   (let [nonce32 (byte-array 32)

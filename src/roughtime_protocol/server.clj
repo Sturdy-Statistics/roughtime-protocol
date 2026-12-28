@@ -36,24 +36,18 @@
         issue (fn [v]
                 (cert/make-certificate (.getPublic online-key) lt-prv!!
                                        {:version v :mint-micros start :maxt-micros end}))
-        ;; Share a delegation only when timestamp format and signature context agree.
-        google (issue 0x00)
-        early  (issue 0x80000001)
-        unix   (issue 0x80000008)
-        modern (issue 0x8000000c)]
+        ;; Equal timestamps alone do not imply interchangeable signatures.
+        groups (group-by (comp (juxt :timestamp :scheme :contexts) compat/profile)
+                         config/supported-versions)]
     (into {:online-prv!! (.getPrivate online-key)
            ;; Google and MJD preserve the latest start. Whole-second drafts
            ;; round down MAXT and therefore set the earliest deadline.
            :validity-micros [start (* time/micros-per-second (time/micros->seconds end))]
            :srv (-> lt-prv!! sign/private-key->public-key sign/public-key->raw-pub32 srv/srv-value)}
-          (for [v config/supported-versions]
-            [v (case (time/timestamp-format v)
-                 :unix-micros google
-                 :mjd early
-                 :unix-seconds (if (< v 0x8000000c) unix modern))]))))
-
-;; Drafts 01 and 02 include a single request's nonce in the signed response.
-(def ^:private single-request-versions #{0x80000001 0x80000002})
+          (for [versions (vals groups)
+                :let [certificate (issue (first versions))]
+                v versions]
+            [v certificate]))))
 
 (defn- selected-request [packet cert-map opts]
   (when (bytes? packet)
@@ -74,7 +68,8 @@
           srep-bytes (srep/srep-bytes root {:version version
                                             :nonce (when (= 1 (count requests)) (:nonce (first requests)))
                                             :validity-micros (:validity-micros cert-map)})
-          signature (sig/sign-srep srep-bytes (have some? (:online-prv!! cert-map)))]
+          signature (sig/sign-srep srep-bytes (have some? (:online-prv!! cert-map))
+                                   {:version version})]
       (mapv (fn [i {:keys [request-bytes nonce]} path]
               (rsp/response-bytes
                {:request-packet request-bytes
@@ -118,7 +113,7 @@
   [packets cert-map & {:keys [on-error] :as opts}]
   (letfn [(select-request [pos packet]
             (when-let [req (selected-request packet cert-map opts)]
-              (when-not (contains? single-request-versions (:version req))
+              (when-not (= :signed-nonce (:layout (compat/profile (:version req))))
                 (assoc req :pos pos))))
           (respond-group [result version requests]
             (if-let [replies (version-replies version requests cert-map on-error)]

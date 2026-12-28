@@ -2,64 +2,44 @@
 
 (set! *warn-on-reflection* true)
 
+;; Keep the existing draft defaults for callers without an explicit offer.
+;; Preference among offered versions is independent of these defaults.
 (def fiducial-version 0x8000000c)
+(def default-request-versions [0x8000000c])
+(def fallback-version 0x8000000c)
 
 (def packet-header-size 12) ; IETF magic and uint32 message length
 (def min-request-packet-size 1024) ; Google has no header
 (def min-msg-size (- min-request-packet-size packet-header-size))
 (def max-msg-size 2048)
 
-(def supported-versions [ ;; initial Google protocol
-                         0x00
+(def version-preference
+  "Enabled IDs in selection order for the Ed25519 identity. Zero denotes
+   bare Google messages. Drafts 05 and 07 remain disabled."
+  [1 0x8000000c 0x8000000b 0x8000000a 0x80000009 0x80000008
+   0x80000006 0x80000004 0x80000003 0x80000002 0x80000001 0])
 
-                         ;; IETF draft series
-                         0x80000001 ;; ietf draft ver 1
-                         0x80000002 ;; ietf draft ver 2
-                         0x80000003 ;; ietf draft ver 3
-                         0x80000004 ;; ietf draft ver 4
-                         ;; 5 is expired
-                         0x80000006 ;; ietf draft ver 6
-                         ;; 7 is expired
-                         0x80000008 ;; ietf draft ver 8
-                         0x80000009 ;; ietf draft ver 9
-                         0x8000000a ;; ietf draft ver 10
-                         0x8000000b ;; ietf draft ver 11
+(def supported-versions (vec (sort version-preference)))
+(def supported-versions-set (set supported-versions))
 
-                         0x8000000c ;; ietf draft vers 12-15
+(when-not (and (<= 1 (count supported-versions) 32)
+               (apply < supported-versions))
+  (throw (ex-info "Expected 1..32 distinct versions" {:versions supported-versions})))
 
-                         ;; v1 not released yet
-                         ])
-
-;; Validation per §5.2.5
-(when (or (empty? supported-versions)
-          (not (apply < supported-versions)))
-  (throw (ex-info "VERS must be sorted ascending and non-empty"
-                  {:VERS supported-versions})))
-
-;;; define this once for efficiency
-(def supported-versions-set
-  (set supported-versions))
-
-;;; Note that signature contexts are a function of version
-
-;; VERS google, 0-6, 8-11 (v7 expired due to typo?)
-;; RoughTime v1 delegation signature--
-;; RoughTime v1 response signature
-
-;; VERS 12-15
-;; RoughTime v1 delegation signature
-;; RoughTime v1 response signature
-
-;; Per draft: delegation signatures use this exact ASCII context, including NUL.
+;; All signature contexts include the terminating NUL. Keep the original
+;; public names for callers using the Google and draft contexts.
 (def ctx-dele
   (.getBytes "RoughTime v1 delegation signature\0" "US-ASCII"))
-
 (def ctx-dele-google
   (.getBytes "RoughTime v1 delegation signature--\0" "US-ASCII"))
-
-;; Per draft: srep signatures use this exact ASCII context, including NUL.
 (def ctx-srep
   (.getBytes "RoughTime v1 response signature\0" "US-ASCII"))
+
+(def signature-contexts
+  {:legacy {:dele ctx-dele-google :srep ctx-srep}
+   :draft  {:dele ctx-dele :srep ctx-srep}
+   :rfc    {:dele (.getBytes "Roughtime v1 delegation signature\0" "US-ASCII")
+            :srep (.getBytes "Roughtime v1 response signature\0" "US-ASCII")}})
 
 (def ecosystem
   {

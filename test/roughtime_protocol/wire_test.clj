@@ -18,7 +18,8 @@
   (let [lt (sign/gen-ed25519-kp)
         cert-map (server/mint-new-certificate-map (.getPrivate lt))
         {[reply] :replies} (server/respond {:request-bytes request-bytes :cert-map cert-map})]
-    {:request-bytes request-bytes
+    {:version (:version (request/parse-request request-bytes))
+     :request-bytes request-bytes
      :response-bytes {:bytes reply}
      :server-map {:public-key (:b64 (sign/format-public-key (.getPublic lt)))}
      :online-key (:online-prv!! cert-map)}))
@@ -27,26 +28,27 @@
   (:message (packet/decode-packet (get-in reply [:response-bytes :bytes]) {:min-size-bytes 0})))
 
 (deftest signed-exchange-with-extensions
-  (let [value (u/u8-ba 1 2 3 4)
-        req (-> (request/make-request-msg {:ver [config/fiducial-version]})
-                tlv/decode-rt-message
-                (assoc "DEMO" value)
-                tlv/encode-rt-message
-                packet/encode-packet)
-        reply (respond req)
-        raw (raw-response reply)
-        srep (-> (get raw "SREP") tlv/decode-rt-message
-                 (assoc "EXTN" value) tlv/encode-rt-message)
-        response (-> raw
-                     (assoc "DEMO" value "SREP" srep "SIG" (sig/sign-srep srep (:online-key reply)))
-                     tlv/encode-rt-message
-                     packet/encode-packet)
-        exchange (client/response->exchange (assoc-in reply [:response-bytes :bytes] response))]
-    (is (= :ok (client/validate-response exchange)))
-    (doseq [path [[:request "DEMO"] [:parsed "DEMO"] [:parsed "SREP" "EXTN"]]]
-      (is (u/bytes= value (get-in exchange path))))
-    (is (= ["01020304"] (get-in (tlv/print-rt-message-recursive (:parsed exchange))
-                                ["SREP" "EXTN"])))))
+  (doseq [v [1 0x8000000c]]
+    (let [value (u/u8-ba 1 2 3 4)
+          req (-> (request/make-request-msg {:ver [v]})
+                  tlv/decode-rt-message
+                  (assoc "DEMO" value)
+                  tlv/encode-rt-message
+                  packet/encode-packet)
+          reply (respond req)
+          raw (raw-response reply)
+          srep (-> (get raw "SREP") tlv/decode-rt-message
+                   (assoc "EXTN" value) tlv/encode-rt-message)
+          response (-> raw
+                       (assoc "DEMO" value "SREP" srep "SIG" (sig/sign-srep srep (:online-key reply) {:version v}))
+                       tlv/encode-rt-message
+                       packet/encode-packet)
+          exchange (client/response->exchange (assoc-in reply [:response-bytes :bytes] response))]
+      (is (= :ok (client/validate-response exchange)))
+      (doseq [path [[:request "DEMO"] [:parsed "DEMO"] [:parsed "SREP" "EXTN"]]]
+        (is (u/bytes= value (get-in exchange path))))
+      (is (= ["01020304"] (get-in (tlv/print-rt-message-recursive (:parsed exchange))
+                                  ["SREP" "EXTN"]))))))
 
 (deftest request-version-lists
   (doseq [offers [[config/fiducial-version] [0x80000008 config/fiducial-version]
@@ -129,7 +131,8 @@
         changed (change-field message path value)
         ;; Keep the signature valid when exercising the contents of SREP.
         signed (if (and (= "SREP" (first path)) (get changed "SREP"))
-                 (assoc changed "SIG" (sig/sign-srep (get changed "SREP") (:online-key reply)))
+                 (assoc changed "SIG" (sig/sign-srep (get changed "SREP") (:online-key reply)
+                                                     {:version (:version reply)}))
                  changed)
         bytes (cond-> (tlv/encode-rt-message signed) packet-len packet/encode-packet)]
     (assoc-in reply [:response-bytes :bytes] bytes)))
@@ -211,17 +214,17 @@
     (testing (format "version 0x%08x" v)
       (let [reply (respond (request/make-request {:ver [v]}))
             nonce-path (if (#{0x80000001 0x80000002} v) ["SREP" "NONC"] ["NONC"])
-            ver-path (if (= v 0x8000000c) ["SREP" "VER"] ["VER"])]
+            typed? (#{1 0x8000000c} v)
+            ver-path (if typed? ["SREP" "VER"] ["VER"])]
         (is (= :ok (result reply)))
         (when (pos? v)
           (is (= "NONC" (result (edited-reply reply nonce-path nil))))
           (is (= "VER" (result (edited-reply reply ver-path nil)))))
-        (when (< v 0x8000000c)
-          (is (= :ok (result (edited-reply reply ["TYPE"] nil)))))))))
+        (is (= (if typed? "TYPE" :ok) (result (edited-reply reply ["TYPE"] nil))))))))
 
 (deftest typed-response-fields
-  (let [reply (respond (request/make-request {:ver [config/fiducial-version]}))
-        ver config/fiducial-version]
+  (doseq [ver [1 0x8000000c]
+          :let [reply (respond (request/make-request {:ver [ver]}))]]
     (doseq [[path value] [[["TYPE"] nil]
                           [["TYPE"] (e/long->uint32-le 0)]
                           [["NONC"] (byte-array 32)]
@@ -233,22 +236,25 @@
                           [["SREP" "VERS"] nil]]]
       (testing (str path)
         (is (= (peek path) (result (edited-reply reply path value))))))
-    (doseq [versions [[] [0x80000008] [ver ver] [ver 0x80000008]
+    (doseq [versions [[] [0x80000008] [ver ver] [0x8000000c 1]
                       (range 0x80000001 0x80000022)]]
       (testing (str "invalid VERS " versions)
         (is (= "VERS" (result (edited-reply reply ["SREP" "VERS"] (e/u32-list->bytes versions)))))))
+    (when (= 1 ver)
+      (is (= "VERS" (result (edited-reply reply ["SREP" "VERS"] (e/u32-list->bytes [0 1]))))))
     (is (= :ok (result (edited-reply reply ["SREP" "VERS"] (e/u32-list->bytes [ver])))))))
 
 (deftest version-specific-radius
-  (doseq [[v minimum] [[0x8000000a 3] [0x8000000b 3] [0x8000000c 1]]]
+  (doseq [[v minimum] [[1 1] [0x8000000a 3] [0x8000000b 3] [0x8000000c 1]]]
     (let [reply (respond (request/make-request {:ver [v]}))
           with-radius #(edited-reply reply ["SREP" "RADI"] (e/long->uint32-le %))]
       (is (= :ok (result (with-radius minimum))))
       (is (= "RADI" (result (with-radius (dec minimum))))))))
 
 (deftest malformed-fields-fail-before-verification
-  (let [reply (respond (request/make-request {:ver [config/fiducial-version]}))
-        unexpected (fn [& _] (throw (ex-info "Reached signature verification" {})))]
+  (doseq [v [1 0x8000000c]
+          :let [reply (respond (request/make-request {:ver [v]}))
+                unexpected (fn [& _] (throw (ex-info "Reached signature verification" {})))]]
     (with-redefs [sig/verify-srep? unexpected
                   sig/verify-dele? unexpected]
       (doseq [path [["SIG"] ["INDX"] ["PATH"] ["CERT"] ["CERT" "SIG"] ["CERT" "DELE"]
@@ -276,7 +282,8 @@
   (doseq [[v from to] [[0x80000002 ["SREP" "NONC"] ["NONC"]]
                        [0x80000003 ["NONC"] ["SREP" "NONC"]]
                        [0x8000000b ["VER"] ["SREP" "VER"]]
-                       [0x8000000c ["SREP" "VER"] ["VER"]]]]
+                       [0x8000000c ["SREP" "VER"] ["VER"]]
+                       [1 ["SREP" "VER"] ["VER"]]]]
     (let [reply (respond (request/make-request {:ver [v]}))
           field (peek from)
           raw (raw-response reply)

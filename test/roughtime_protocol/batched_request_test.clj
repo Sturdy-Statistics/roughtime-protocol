@@ -1,6 +1,7 @@
 (ns roughtime-protocol.batched-request-test
   (:require
    [clojure.test :refer [deftest is testing]]
+   [roughtime-protocol.config :as config]
    [roughtime-protocol.sig :as sig]
    [roughtime-protocol.srep :as srep]
    [roughtime-protocol.util :as u]
@@ -30,14 +31,36 @@
             (str "Validation failed for request at index " i))))))
 
 (deftest batched-response-roundtrip
-  (doseq [v [0x00 0x80000008 0x8000000b 0x8000000c]]
+  (doseq [v [0x00 1 0x80000008 0x8000000b 0x8000000c]]
     (testing (u/long->hex v)
       (check-batch-roundtrip (repeat 100 v)))))
 
 (deftest multi-version-batch-test
-  (let [versions [0x00 0x80000003 0x80000004 0x80000006 0x80000008
+  (let [versions [0x00 1 0x80000003 0x80000004 0x80000006 0x80000008
                   0x80000009 0x8000000a 0x8000000b 0x8000000c]]
     (check-batch-roundtrip (take 128 (cycle versions)))))
+
+(deftest typed-replies-fit-minimum-udp-requests
+  (let [lt (sign/gen-ed25519-kp)
+        pub (u/bytes->b64 (sign/public-key->raw-pub32 (.getPublic lt)))
+        certs (server/mint-new-certificate-map (.getPrivate lt))]
+    (doseq [v [1 0x8000000c]
+            [n depth] [[1 0] [256 8] [1024 10]]]
+      (testing (str "version " (u/long->hex v) ", batch of " n)
+        (let [requests (vec (repeatedly n #(rq/make-request {:ver [v] :msg-size 1012})))
+              {:keys [replies rejected response-failed]} (server/batch-respond requests certs)
+              last-reply (client/response->exchange
+                          {:request-bytes (peek requests)
+                           :response-bytes {:bytes (peek replies)}
+                           :server-map {:public-key pub}})]
+          (is (= [n 0 0] [(count replies) rejected response-failed]))
+          (is (every? #(= 1024 (alength ^bytes %)) requests))
+          (is (every? #(<= (alength ^bytes %) 1024) replies))
+          (is (= :ok (client/validate-response last-reply)))
+          (is (= (dec n) (get-in last-reply [:parsed "INDX"])))
+          (is (= (* depth 32) (alength ^bytes (get-in last-reply [:parsed "PATH"]))))
+          (is (= (if (= v 1) (remove zero? config/supported-versions) config/supported-versions)
+                 (get-in last-reply [:parsed "SREP" "VERS"]))))))))
 
 (deftest single-request-only-drafts
   (let [lt (sign/gen-ed25519-kp)
@@ -61,6 +84,8 @@
                (update (server/batch-respond requests certs) :replies #(mapv bytes? %))))))
     (doseq [[versions expected] [[[v1 v8 v2 v8] [nil v8 nil v8]]
                                  [[v2 0 v1 v3 v2 0] [nil 0 nil v3 nil 0]]
+                                 [[1 0x8000000c v1 1 v2 0x8000000c]
+                                  [1 0x8000000c nil 1 nil 0x8000000c]]
                                  [[v1 v2 v1 v2] [nil nil nil nil]]]]
       (testing (str "Negotiated versions " (mapv u/long->hex versions))
         (let [requests (mapv #(rq/make-request {:ver [%]}) versions)
@@ -70,9 +95,9 @@
               (with-redefs [srep/srep-bytes (fn [root opts]
                                               (swap! groups conj (:version opts))
                                               (build-srep root opts))
-                            sig/sign-srep (fn [srep key]
+                            sig/sign-srep (fn [srep key opts]
                                             (swap! signatures inc)
-                                            (sign-srep srep key))]
+                                            (sign-srep srep key opts))]
                 (server/batch-respond requests certs))
               served (set (remove nil? expected))]
           (is (= (count (filter nil? expected)) rejected))
@@ -82,11 +107,17 @@
           (is (= (count requests) (count replies)))
           (doseq [[i version] (map-indexed vector expected)]
             (if version
-              (is (= :ok (client/validate-response
-                          (client/response->exchange
-                           {:request-bytes (requests i)
-                            :response-bytes {:bytes (replies i)}
-                            :server-map {:public-key pub}}))))
+              (let [exchange (client/response->exchange
+                              {:request-bytes (requests i)
+                               :response-bytes {:bytes (replies i)}
+                               :server-map {:public-key pub}})]
+                (is (= :ok (client/validate-response exchange)))
+                (is (= version (:response-version (client/process-time exchange))))
+                (is (<= (alength ^bytes (replies i)) (alength ^bytes (requests i))))
+                (when (#{1 0x8000000c} version)
+                  (is (= (count (filter #{version} (take i versions)))
+                         (get-in exchange [:parsed "INDX"])))
+                  (is (= 32 (alength ^bytes (get-in exchange [:parsed "PATH"]))))))
               (is (nil? (replies i))))))))))
 
 (deftest signing-failure-isolated-from-policy-drops

@@ -51,5 +51,6 @@
             (let [raw-radius (get-in exchange [:parsed "SREP" "RADI"])
                   result (client/process-time exchange)]
               (is (= ver (:response-version result)))
-              (is (= (if (< ver 0x80000008) 10000000 10) raw-radius))
+              (is (= (if (#{0 0x80000001 0x80000002 0x80000003 0x80000004 0x80000006} ver)
+                       10000000 10) raw-radius))
               (is (= 10000000 (:radi-micros result))))))))))

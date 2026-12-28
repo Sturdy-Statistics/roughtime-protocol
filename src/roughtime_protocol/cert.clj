@@ -1,5 +1,6 @@
 (ns roughtime-protocol.cert
   (:require
+   [roughtime-protocol.compat :as compat]
    [roughtime-protocol.util :as util]
    [roughtime-protocol.tlv :as tlv]
    [roughtime-protocol.endian :as e]
@@ -15,7 +16,7 @@
 (defn dele-bytes
   "Build DELE from already encoded numeric wire timestamps."
   ^bytes [^bytes online-pub-raw32 mint maxt]
-  (when-not (= 32 (alength online-pub-raw32))
+  (when-not (= (:public-key-size compat/ed25519) (alength online-pub-raw32))
     (throw (ex-info "PUBK must be 32 raw bytes" {:len (alength online-pub-raw32)})))
   (when-not (< mint maxt)
     (throw (ex-info "MAXT must be greater than MINT" {:maxt maxt :mint mint})))
@@ -55,15 +56,16 @@
   (let [v    (have integer? version)
         m    (tlv/decode-rt-message cert)
         dele (get m "DELE")
-        sig  (get m "SIG")]
+        sig  (get m "SIG")
+        {:keys [signature-size public-key-size]} (:scheme (compat/profile v))]
 
-    (when (and dele sig
+    (when (and dele sig (= signature-size (alength ^bytes sig))
                (sig/verify-dele? dele longterm-pub sig {:version v}))
       (let [dm      (tlv/decode-rt-message dele)
             pubk    (get dm "PUBK")
             mint-bs (get dm "MINT")
             maxt-bs (get dm "MAXT")]
-        (when (and pubk mint-bs maxt-bs (= 32 (alength ^bytes pubk)))
+        (when (and pubk mint-bs maxt-bs (= public-key-size (alength ^bytes pubk)))
           {:pubk pubk
            :mint (time/micros->seconds (decode-time v mint-bs))
            :maxt (time/micros->seconds (decode-time v maxt-bs))})))))

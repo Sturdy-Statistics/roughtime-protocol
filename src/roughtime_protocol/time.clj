@@ -1,5 +1,6 @@
 (ns roughtime-protocol.time
   (:require
+   [roughtime-protocol.compat :as compat]
    [clojure.string :as string]
    [roughtime-protocol.endian :as e])
   (:import
@@ -20,10 +21,7 @@
 (def ^:private mjd-day-unit (bit-shift-left 1 40))
 
 (defn timestamp-format [version]
-  (cond
-    (zero? version) :unix-micros
-    (<= 0x80000000 version 0x80000007) :mjd
-    :else :unix-seconds))
+  (:timestamp (compat/profile version)))
 
 (defn- radius-unit-micros [version]
   (if (= :unix-seconds (timestamp-format version)) micros-per-second 1))

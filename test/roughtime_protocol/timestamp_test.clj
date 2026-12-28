@@ -149,3 +149,14 @@
           (is (= {:replies [nil nil] :rejected 0 :response-failed 2} (at-micros us batch)))
           (is (= (repeat 2 [0x80000008 "Midpoint outside the signing window"]) @errors)))
         (is (zero? @calls))))))
+
+(deftest typed-delegations-share-keys-but-use-distinct-contexts
+  (let [lt (sign/gen-ed25519-kp)
+        certs (server/mint-new-certificate-map (.getPrivate lt))
+        draft (tlv/decode-rt-message (certs 0x8000000c))
+        rfc (tlv/decode-rt-message (certs 1))]
+    (is (u/bytes= (draft "DELE") (rfc "DELE")))
+    (is (not (u/bytes= (draft "SIG") (rfc "SIG"))))
+    (doseq [[v other] [[1 0x8000000c] [0x8000000c 1]]]
+      (is (cert/verify-cert? (certs v) (.getPublic lt) {:version v}))
+      (is (nil? (cert/verify-cert? (certs v) (.getPublic lt) {:version other}))))))

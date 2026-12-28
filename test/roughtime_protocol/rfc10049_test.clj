@@ -5,6 +5,7 @@
             [roughtime-protocol.client :as client]
             [roughtime-protocol.merkle :as merkle]
             [roughtime-protocol.packet :as packet]
+            [roughtime-protocol.request :as rq]
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.srv :as srv]
             [roughtime-protocol.tlv :as tlv]
@@ -70,6 +71,46 @@
           (is (= 32 (alength ^bytes fresh)))
           (is (u/bytes= (get-in current [:request "NONC"])
                         (u/sha512-bytes 32 (u/concat-bytes [packet fresh])))))))))
+
+(deftest replay-rfc-exchanges
+  (doseq [[i {:keys [request-bytes request server-map parsed] :as x}]
+          (map-indexed vector (report "erratum-9238"))]
+    (testing (str "erratum 9238 exchange " (inc i))
+      (is (= 1 (:version (rq/parse-request request-bytes))))
+      (is (u/bytes= request-bytes (client/build-request-packet server-map (request "NONC"))))
+      (when (is (= :ok (client/validate-response x)))
+        (let [{:keys [response-version midp radi-micros]} (client/process-time x)]
+          (is (= 1 response-version))
+          (is (= (get-in parsed ["SREP" "MIDP"]) midp))
+          (is (= 3000000 radi-micros))))))
+  (doseq [[i x] (map-indexed vector (report "appendix-b"))]
+    (testing (str "published Appendix B exchange " (inc i))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid delegation signature"
+                            (client/validate-response x))))))
+
+(deftest reject-draft-context-on-either-signature
+  ;; OpenSSL Ed25519 signatures over the first correction's original tag values
+  ;; with the published test seeds. Only the context spelling changes to RoughTime.
+  (let [draft-dele (u/b64->bytes "jd3rC2Wi8SG2i1Gj6SCDGP5rV7F3IFnvpJLi9O26u4pDrRuJr8unAWSNYS4OzW8gtNX+ijHtEqCESdOD/a55AA==")
+        draft-srep (u/b64->bytes "LzzckAddxZwtkQOyZ+wUqqfwIK/48/auJyzKpL6X4VvHfAWyv3wUZs+z538DEVCs2+dlz1RnYXdRpUa+Wa77AA==")
+        {:keys [request-bytes resp-bytes server-map parsed]} (first (report "erratum-9238"))
+        wire (:message (packet/decode-packet (:bytes resp-bytes) :min-size-bytes 0))
+        cert (-> (wire "CERT") tlv/decode-rt-message (assoc "SIG" draft-dele) tlv/encode-rt-message)
+        validate (fn [reply]
+                   (client/validate-response
+                    (client/response->exchange
+                     {:request-bytes request-bytes
+                      :response-bytes {:bytes (packet/encode-packet (tlv/encode-rt-message reply))}
+                      :server-map server-map})))]
+    (testing "Both substitutions are valid under the draft contexts"
+      (check-signatures (assoc wire "CERT" cert "SIG" draft-srep)
+                        (:key (client/parse-server-key (:public-key server-map)))
+                        (sign/raw-pub32->public-key (get-in parsed ["CERT" "DELE" "PUBK"]))
+                        false))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid delegation signature"
+                          (validate (assoc wire "CERT" cert))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid exchange signature"
+                          (validate (assoc wire "SIG" draft-srep))))))
 
 ;; RFC 10049 §8.2. A positive gap contradicts the order established by the nonces.
 (defn- gap-seconds [earlier later]

@@ -1,15 +1,21 @@
 # roughtime-protocol
 
-`roughtime-protocol` is a Clojure implementation of the **Roughtime protocol core**, as specified in both:
+`roughtime-protocol` implements the Roughtime packet formats and signature
+checks in Clojure. This branch supports UDP exchanges using the following
+wire formats.
 
 - the original Google specification
   https://roughtime.googlesource.com/roughtime/+/HEAD/PROTOCOL.md
-- the IETF draft specification (up through draft-15)
-  https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15
+- selected IETF drafts through [draft 19](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-19.html)
+- [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049.html) version 1 (Ed25519)
 
-This repository is **not** a complete client or server.
-Instead, it provides the **core cryptographic and parsing logic** needed to build interoperable Roughtime clients and servers.
-See:
+The published 0.3.0 release predates RFC v1. This library supports UDP only.
+The client still uses fixed retry intervals. Exponential backoff as specified
+in [RFC 10049 §5](https://www.rfc-editor.org/rfc/rfc10049.html#section-5)
+remains open.
+
+The companion applications use this library for packet handling and verification.
+
 * [roughtime-client](https://github.com/Sturdy-Statistics/roughtime-client) for a simple CLI client based on this codebase, or
 * [roughtime-server](https://github.com/Sturdy-Statistics/roughtime-server) for a full server based on this codebase.
 
@@ -25,7 +31,17 @@ See:
 | --- | --- |
 | Google (`0x00`) | Single requests and batches |
 | IETF drafts 01 and 02 | **Partial — single requests only** |
-| IETF drafts 03, 04, 06, 08–11 and the typed `0x8000000c` format used by drafts 14–15 | Single requests and batches |
+| IETF drafts 03, 04, 06 and 08–11 | Single requests and batches |
+| Untyped drafts 12–13 | **Unsupported** |
+| Typed drafts 14–19 (`0x8000000c`) | Single requests and batches |
+| RFC 10049 v1 (`0x00000001`) | Single requests and batches |
+
+Drafts 12–19 all use the same wire ID, `0x8000000c`. [Draft 13](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-13.html#section-5.1)
+omits `TYPE`. [Draft 14](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-14.html#section-5.1)
+made it mandatory. A request without `TYPE` could come from an older client
+or be a malformed request from a newer one. The ID alone cannot distinguish
+the two. For this ID the server requires `TYPE=0` in requests and the client
+requires `TYPE=1` in replies. Neither accepts the untyped form.
 
 [Draft 01](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-01#section-6.2)
 and [draft 02](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-02#section-6.2)
@@ -41,6 +57,28 @@ in the batch. Every request keeps its original position in `:replies`.
 IETF draft 00 is unversioned and has no separate implementation.
 Drafts 05 and 07 are disabled.
 
+### Negotiation and signatures
+
+The low-level request builder defaults to the typed draft. To request RFC v1
+alone, pass `:ver [1]`. To offer both typed formats, pass `:ver [1 0x8000000c]`.
+The list must contain 1–32 distinct IDs in increasing numeric order. Order on
+the wire does not indicate preference. The server prefers v1, then the
+latest enabled draft in the offer. A draft-only peer can select the draft.
+With no shared version the server retains the typed draft fallback.
+An unversioned Google message follows its own path.
+
+Both typed formats sign the selected `VER` and the sorted list of supported
+versions, `VERS`. RFC replies omit the reserved value zero. Draft replies
+retain the internal Google ID for compatibility. Draft 01 is `0x80000001`.
+
+Both formats use the same Ed25519 keys and Unix-second timestamps.
+Their delegation (`DELE`) and response (`SREP`) signatures use different
+case-sensitive contexts. [Draft 19](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-19.html#section-5.2)
+uses `RoughTime` and [RFC v1](https://www.rfc-editor.org/rfc/rfc10049.html#section-5.2)
+uses `Roughtime`. Each context ends in a NUL byte. The server issues separate
+certificates and signs each version's batch separately. Verification uses
+only the selected context.
+
 ### Server identity
 
 `server/mint-new-certificate-map` caches the long-term public key's 32-byte
@@ -54,6 +92,10 @@ Earlier versions ignore the tag. Batch replies retain their input positions,
 and only accepted requests contribute to the tree.
 
 ### UDP destinations
+
+[RFC 10049 assigns UDP port 5319](https://www.rfc-editor.org/rfc/rfc10049.html#section-12.1).
+Existing draft deployments commonly use UDP 2002. Supply the port in the
+endpoint address. The wire version comes from the packet.
 
 The client uses the first `:addresses` entry with `:protocol "udp"`.
 Use a DNS name or IPv4 address followed by a port, such as
@@ -82,7 +124,7 @@ checks the framing and required fields for the response version before
 verifying the signatures and Merkle proof. Unknown extensions remain available as bytes.
 Verification uses the original request and signed bytes, including extensions.
 
-For typed replies (`0x8000000c`), the client compares the request's `VER`
+For typed replies (`1` and `0x8000000c`), the client compares the request's `VER`
 with the server's signed `SREP.VERS`. If the lists overlap, the client
 requires the server to select a shared version. If they have no overlap,
 the client accepts a [fallback](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.1.1)
@@ -97,7 +139,10 @@ The implementation has been tested against external test vectors for the followi
 - **Version 0 (Google)** — Cloudflare test vectors
 - **Version 8** — Cloudflare test vectors
 - **Version 11** — Cloudflare test vectors
-- **Version 14** — int08h test vectors
+- **Draft 14** — int08h test vectors
+- **RFC v1** — [reported erratum 9238](test-resources/rfc10049/erratum-9238.edn).
+  The [offline tests](test/roughtime_protocol/rfc10049_test.clj) also verify
+  that the published Appendix B examples fail under the RFC contexts.
 
 Tests for versions **0**, **8**, and **11** include **batched (Merkle tree) responses**.
 
@@ -144,32 +189,12 @@ The example iterates across all supported protocol versions.
 ```clj
 (ns example
   (:require
+   [roughtime-protocol.config :as config]
    [roughtime-protocol.sign :as sign]
    [roughtime-protocol.util :as u]
    [roughtime-protocol.request :as rq]
    [roughtime-protocol.server :as server]
    [roughtime-protocol.client :as client]))
-
-(def supported-versions [ ;; initial Google protocol
-                         0x00
-
-                         ;; IETF draft series
-                         0x80000001 ;; ietf draft ver 1
-                         0x80000002 ;; ietf draft ver 2
-                         0x80000003 ;; ietf draft ver 3
-                         0x80000004 ;; ietf draft ver 4
-                         ;; 5 is expired
-                         0x80000006 ;; ietf draft ver 6
-                         ;; 7 is expired
-                         0x80000008 ;; ietf draft ver 8
-                         0x80000009 ;; ietf draft ver 9
-                         0x8000000a ;; ietf draft ver 10
-                         0x8000000b ;; ietf draft ver 11
-
-                         0x8000000c ;; ietf draft vers 12-15 didn't increment
-
-                         ;; v1 not released yet
-                         ])
 
 ;;; demo script
 (let [ ;; make a long-term keypair (done once, before initial server deploy)
@@ -185,7 +210,7 @@ The example iterates across all supported protocol versions.
       cert-map   (server/mint-new-certificate-map lt-prv!!)]
 
   ;; loop over all versions
-  (doseq [ver supported-versions]
+  (doseq [ver config/supported-versions]
 
     (let [;; build a request (done by client)
           req-bytes (rq/make-request
@@ -307,20 +332,22 @@ directly. IETF adds a 12-byte header for a 1,036-byte packet. Set
 
 The lower-level `request/make-request` returns packet bytes and uses the
 same size default. Its `:ver` option takes a sequence of wire versions and
-defaults to `[config/fiducial-version]`. Use `[0]` for Google. An optional
+defaults to `config/default-request-versions` (`[0x8000000c]`). An optional
 `:public-key` here takes raw key bytes and adds `SRV` when supported.
 
 ```clj
 (require '[roughtime-protocol.request :as request])
 
-(request/make-request {:ver [0]})                          ; 1024 bytes
+(request/make-request {:ver [0]})                          ; Google, 1024 bytes
+(request/make-request {:ver [1]})                          ; RFC v1, 1036 bytes
+(request/make-request {:ver [1 0x8000000c]})               ; both typed formats
 (request/make-request {:ver [0x8000000c]})                 ; 1036 bytes
 (request/make-request {:ver [0x8000000c] :msg-size 1012})  ; 1024 bytes
 ```
 
 Both APIs generate a nonce when you omit `:nonce`. If you supply one,
-use 64 bytes for Google and IETF drafts 01–04, and 32 bytes from draft
-05 onward.
+use 64 bytes for Google and IETF drafts 01–04, and 32 bytes for later
+drafts and RFC v1.
 
 ### Respond to requests
 
@@ -430,8 +457,9 @@ The library uses natural order for all wire versions, as clarified in
 See [the ordering notes](tree-notes.md) for the history of the correction.
 
 Google uses the full SHA-512 digest. [Draft 02](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-02#section-6.3)
-uses SHA-512/256 for leaves and internal nodes. The other enabled drafts take
-the first 32 bytes of SHA-512. Use `compat/merkle-opts` to select the digest,
+uses SHA-512/256 for leaves and internal nodes. The other enabled drafts and RFC v1 take
+the first 32 bytes of SHA-512. The typed formats hash the complete request
+packet, including the header. Earlier formats hash the nonce. Use `compat/merkle-opts` to select the digest,
 node size and ordering together.
 
 ### Variable Naming Convention

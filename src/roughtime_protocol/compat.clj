@@ -1,88 +1,94 @@
 (ns roughtime-protocol.compat
-  (:require
-   [clojure.set :as cset]
-   [roughtime-protocol.config :as config]
-   [roughtime-protocol.util :as u]
-   [roughtime-protocol.endian :as e]))
+  "Wire properties are independent of the numeric order of version IDs."
+  (:require [roughtime-protocol.config :as config]
+            [roughtime-protocol.endian :as e]
+            [roughtime-protocol.util :as u]))
 
 (set! *warn-on-reflection* true)
 
-(defn pad-tag
-  "Returns the appropriate padding tag (as a string or 4-byte array)
-   based on the protocol version."
-  [ver]
-  (cond
-    ;; Google protocol: "PAD" + 0xFF
-    (or (nil? ver) (zero? ver))
-    (byte-array [(byte \P) (byte \A) (byte \D) (unchecked-byte 0xff)])
+(def ed25519 {:algorithm :ed25519 :public-key-size 32 :signature-size 64})
 
-    ;; 0x80000008 introduced "ZZZZ"
-    (<= 0x80000008 ver 0x8000000c)
-    "ZZZZ"
+;; The layout describes the location of VER and NONC in the reply. The
+;; delegation depends on the timestamp encoding and signing context.
+(def ^:private profiles
+  (let [merkle {:hash-size 32 :digest :sha-512 :tree-order :natural}
+        early {:layout :signed-nonce :timestamp :mjd :nonce-size 64
+               :padding "PAD" :srv? false :offers :any :minimum-radius 0
+               :merkle merkle :leaf :nonce :scheme ed25519 :contexts :legacy}
+        outer (assoc early :layout :outer-ver)
+        short-nonce (assoc outer :nonce-size 32)
+        unix (assoc short-nonce :timestamp :unix-seconds :padding "ZZZZ")
+        addressed (assoc unix :srv? true :offers :distinct :minimum-radius 3)
+        typed (assoc addressed :layout :typed :offers :sorted :minimum-radius 1
+                     :leaf :packet :contexts :draft)]
+    {0 (assoc early :layout :google :timestamp :unix-micros :padding :google
+              :merkle (assoc merkle :hash-size 64))
+     1 (assoc typed :contexts :rfc :reserved-zero? true)
+     0x80000001 early
+     0x80000002 (assoc-in early [:merkle :digest] :sha-512-256)
+     0x80000003 outer
+     0x80000004 outer
+     0x80000005 short-nonce  ; historical properties only, disabled
+     0x80000006 short-nonce
+     0x80000007 (assoc-in short-nonce [:merkle :digest] :sha-512-256) ; disabled
+     0x80000008 unix
+     0x80000009 unix
+     0x8000000a addressed
+     0x8000000b addressed
+     ;; Drafts 12–19 share this ID. Only the typed form (14–19) is supported.
+     0x8000000c typed}))
 
-    ;; Versions 1 through 7: "PAD" + 0x00 (null padded)
-    ;; tag/str->bytes pads "PAD" to "PAD\0"
-    (<= 0x80000001 ver 0x80000007)
-    "PAD"
+(defn profile [version]
+  (or (get profiles version)
+      (throw (ex-info "Unknown VER tag" {:version version}))))
 
-    :else
-    (throw (ex-info "Unknown VER tag for padding" {:version ver}))))
+(defn typed? [version] (= :typed (:layout (profile version))))
+(defn supports-srv? [version] (:srv? (profile version)))
+(defn required-nonce-length [version] (:nonce-size (profile version)))
+(defn minimum-radius [version] (:minimum-radius (profile version)))
+(defn merkle-opts [version] (:merkle (profile version)))
 
-(defn choose-version [client-vers]
-  (let [overlap (cset/intersection
-                 (set client-vers)
-                 config/supported-versions-set)]
-    (cond
-      ;; client vers nil or empty → google protocol
-      (or (nil? client-vers) (empty? client-vers))
-      0x00
+(defn merkle-leaf-data [version nonce request-bytes]
+  (case (:leaf (profile version))
+    :nonce nonce
+    :packet request-bytes))
 
-      ;; empty overlap → we choose (§ 5.1.1)
-      ;; https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.1.1
-      (empty? overlap)
-      config/fiducial-version
+(defn pad-tag [version]
+  (let [padding (:padding (profile (or version 0)))]
+    (if (= :google padding)
+      (byte-array [(byte \P) (byte \A) (byte \D) (unchecked-byte 0xff)])
+      padding)))
 
-      ;; v1 supercedes 0x8... series
-      (contains? overlap 1)
-      1
+(defn signature-contexts [version]
+  (get config/signature-contexts (:contexts (profile version))))
 
-      ;; else, select the latest version in the overlap
-      :else
-      (apply max overlap))))
+(defn advertised-versions
+  "RFC v1 reserves zero. Preserve the existing draft advertisement."
+  [version]
+  (if (:reserved-zero? (profile version))
+    (filterv pos? config/supported-versions)
+    config/supported-versions))
 
-(defn required-nonce-length
-  [^long ver]
-  (cond
-    ;; google protocol
-    (or (nil? ver) (zero? ver))
-    64
+(defn choose-version
+  "Prefer v1, then the latest enabled draft. Retain the typed draft fallback
+   for disjoint offers. A missing VER denotes Google."
+  [client-vers]
+  (if (seq client-vers)
+    (let [offered (set client-vers)]
+      (or (some #(when (and (contains? offered %)
+                            (contains? config/supported-versions-set %)) %)
+                config/version-preference)
+          (when (contains? config/supported-versions-set config/fallback-version)
+            config/fallback-version)
+          (throw (ex-info "No enabled version for this request" {:VER client-vers}))))
+    (if (contains? config/supported-versions-set 0)
+      0
+      (throw (ex-info "Google requests are disabled" {})))))
 
-    ;; version 1 not released yet.  placeholder for logic
-    (= 1 ver)
-    (throw (ex-info "Unknown VER tag" {:ver ver}))
-
-    ;; NONC changed to 32 bytes at version 0x80000005
-    (<= 0x80000005 ver 0x8000000c)
-    32
-
-    ;; early IETF protocols had 64 byte nonces
-    (<= 0x80000001 ver 0x80000004)
-    64
-
-    :else
-    (throw (ex-info "Unknown VER tag" {:version (u/long->hex ver)}))))
-
-(defn validate-nonce
-  "Validates nonce length based on version.  Throws on error; returns
-  :ok on success"
-  [^long ver ^bytes nonce]
-
-  ;; nonce must be present in all versions
+(defn validate-nonce [ver ^bytes nonce]
   (when (nil? nonce)
     (throw (ex-info "Missing NONC" {})))
-
-  ;; required length varies with version number
-  (let [len (alength ^bytes nonce)
+  (let [len (alength nonce)
         req (required-nonce-length ver)]
     (when-not (= len req)
       (throw (ex-info "NONC has incorrect length"
@@ -92,107 +98,35 @@
   :ok)
 
 (defn validate-type
-  "Validates nonce length based on version.  Throws on error; returns
-  :ok on success"
-  [^long ver ^bytes tp]
-  (let [type_ (when tp (e/uint32-le->long tp))]
-    (cond
-      ;; version 1 not released yet.  placeholder for logic
-      (= 1 ver)
-      (throw (ex-info "Unknown VER tag" {:ver ver}))
-
-      ;; 0x8000000c introduced required TYPE for requests
-      (= ver 0x8000000c)
-      (when-not (= type_ 0)
-        (throw (ex-info "TYPE must be 0 in a request"
-                        {:TYPE type_})))
-
-      ;; earlier versions do not require a TYPE
-      :else
-      :ok))
-  :ok)
-
-(defn- validate-vers-helper
-  "Validates request VER contents must be non-repeating, sorted asc, and
-  limited to 32 values.  Throws on error; returns :ok on success."
-  [client-vers]
-
-  ;; number of versions
-  (when (or (empty? client-vers) (> (count client-vers) 32))
-    (throw (ex-info "VER must contain 1..32 uint32 entries"
-                    {:vers client-vers
-                     :count (count client-vers)})))
-
-  ;; strictly ascending
-  (when-not (apply < client-vers)
-    (throw (ex-info "VER must be strictly ascending (no duplicates)"
-                    {:VER client-vers})))
-
+  "Typed requests require TYPE=0, including the shared draft ID."
+  [ver ^bytes tp]
+  (let [value (when tp (e/uint32-le->long tp))]
+    (when (and (typed? ver) (not= value 0))
+      (throw (ex-info "TYPE must be 0 in a request" {:TYPE value}))))
   :ok)
 
 (defn validate-and-return-vers
-  "Validates VER contents, accounting for different drafts of the
-  protocol.  Throws on error, or returns a map with
-  keys :client-vers :chosen-ver on success."
+  "Return the full offer and selected version. Validate the complete list,
+   including unknown entries, using the selected version's rules."
   [^bytes vrs]
-  (let [client-vers (when vrs (e/bytes->u32-list vrs))
-        chosen-ver  (choose-version client-vers)]
-    (cond
-      ;; google protocol & IETF v0 have no VER
-      (nil? vrs)
-      {:client-vers [0]
-       :chosen-ver chosen-ver}
-
-      (empty? client-vers)
-      (throw (ex-info "VER must contain at least one uint32 entry" {}))
-
-      ;; A versioned request needs a versioned response, even when the
-      ;; offer also includes our internal Google identifier.
-      (zero? chosen-ver)
-      (throw (ex-info "VER cannot select Google" {:VER client-vers}))
-
-      ;; version 1 not released yet.  placeholder for logic
-      (= 1 chosen-ver)
-      (throw (ex-info "Unknown VER tag" {:VER client-vers
-                                         :chosen-ver chosen-ver}))
-
-      ;; Drafts 10 and 11 require unique offers in any order.
-      (and (#{0x8000000a 0x8000000b} chosen-ver)
-           (not (apply distinct? client-vers)))
-      (throw (ex-info "VER must not contain duplicate versions" {:VER client-vers}))
-
-      ;; 0x8000000c requires VER sorted ASC and <= 32 values
-      (= chosen-ver 0x8000000c)
-      (when (validate-vers-helper client-vers)
-        {:client-vers client-vers
-         :chosen-ver chosen-ver})
-
-      :else
-      {:client-vers client-vers
-       :chosen-ver chosen-ver})))
-
-(defn minimum-radius
-  "Minimum RADI on the wire. Drafts 10 and 11 require three seconds.
-  The typed format requires a nonzero value. Earlier drafts specify no minimum."
-  [version]
-  (case version
-    (0x8000000a 0x8000000b) 3
-    0x8000000c 1
-    0))
-
-(defn merkle-leaf-data
-  [version nonce request-bytes]
-  (cond
-    (= 0x00 version)                    nonce
-    (<= 0x80000001 version 0x8000000b)  nonce
-    (<= 0x8000000c version)             request-bytes
-    :else (throw (ex-info "unrecognized version" {:version version}))))
-
-(defn merkle-opts
-  [version]
-  ;; Drafts 02 and 07 specify SHA-512/256, a distinct 32-byte digest.
-  {:hash-size (if (= 0x00 version) 64 32)
-   :digest (case version
-             (0x80000002 0x80000007) :sha-512-256
-             :sha-512)
-   :tree-order :natural})
+  (if (nil? vrs)
+    {:client-vers [0] :chosen-ver (choose-version nil)}
+    (let [offers (e/bytes->u32-list vrs)
+          chosen (choose-version offers)]
+      (when (empty? offers)
+        (throw (ex-info "VER must contain at least one uint32 entry" {})))
+      (when (zero? chosen)
+        (throw (ex-info "VER cannot select Google" {:VER offers})))
+      (case (:offers (profile chosen))
+        :any nil
+        :distinct
+        (when-not (apply distinct? offers)
+          (throw (ex-info "VER must not contain duplicate versions" {:VER offers})))
+        :sorted
+        (do
+          (when (> (count offers) 32)
+            (throw (ex-info "VER must contain 1..32 uint32 entries"
+                            {:vers offers :count (count offers)})))
+          (when-not (apply < offers)
+            (throw (ex-info "VER must be strictly ascending (no duplicates)" {:VER offers})))))
+      {:client-vers offers :chosen-ver chosen})))

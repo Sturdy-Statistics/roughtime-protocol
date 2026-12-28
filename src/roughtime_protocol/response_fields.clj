@@ -37,13 +37,15 @@
       (not (contains? config/supported-versions-set v))
       (invalid! (if signed ["SREP" "VER"] ["VER"]) "is unsupported")
 
-      (= v 0x8000000c)
+      (compat/typed? v)
       (do
         (when outer (invalid! ["VER"] "belongs only in SREP for this version"))
         (when-not (= 1 (required response ["TYPE"]))
           (invalid! ["TYPE"] "must be 1 in a response"))
         (let [versions (required response ["SREP" "VERS"])
               offered (set (get request "VER"))]
+          (when (and (:reserved-zero? (compat/profile v)) (some zero? versions))
+            (invalid! ["SREP" "VERS"] "must omit reserved version zero"))
           (when-not (and (<= 1 (count versions) 32)
                          (apply < versions)
                          (some #{v} versions))
@@ -58,7 +60,7 @@
 (defn- validate-nonce [request response v]
   ;; Google does not require an echo, but some servers supply one.
   (when (or (pos? v) (contains? response "NONC"))
-    (let [path (if (#{0x80000001 0x80000002} v) ["SREP" "NONC"] ["NONC"])
+    (let [path (if (= :signed-nonce (:layout (compat/profile v))) ["SREP" "NONC"] ["NONC"])
           nonce (require-bytes response path (compat/required-nonce-length v))]
       (when-not (u/bytes= (get request "NONC") nonce)
         (invalid! path "does not match the request nonce")))))
@@ -82,9 +84,6 @@
   (required parsed ["SREP"])
   (required parsed ["CERT"])
   (required parsed ["CERT" "DELE"])
-  (require-bytes parsed ["SIG"] 64)
-  (require-bytes parsed ["CERT" "SIG"] 64)
-  (require-bytes parsed ["CERT" "DELE" "PUBK"] 32)
   ;; The TLV decoder has already checked the widths of scalar fields.
   (required parsed ["CERT" "DELE" "MINT"])
   (required parsed ["CERT" "DELE" "MAXT"])
@@ -92,6 +91,10 @@
   (let [v (version parsed)
         radius (required parsed ["SREP" "RADI"])]
     (validate-version request parsed v)
+    (let [{:keys [signature-size public-key-size]} (:scheme (compat/profile v))]
+      (require-bytes parsed ["SIG"] signature-size)
+      (require-bytes parsed ["CERT" "SIG"] signature-size)
+      (require-bytes parsed ["CERT" "DELE" "PUBK"] public-key-size))
     (when (< radius (compat/minimum-radius v))
       (invalid! ["SREP" "RADI"] "is below the minimum for this version"))
     (validate-nonce request parsed v)

@@ -78,7 +78,7 @@
     "MIDP" (have some? midp-bytes)
     "RADI" (have some? radi-bytes)}))
 
-;; IETF protocol, versions 12-15
+;; Typed drafts 14–19 and RFC v1
 
 ;; |--SREP
 ;; |  |--VER
@@ -117,7 +117,7 @@
   ^bytes
   [^bytes root {:keys [version midp validity-micros ^bytes nonce] :as opts}]
 
-  (when-not (some #{(have some? version)} config/supported-versions)
+  (when-not (contains? config/supported-versions-set (have some? version))
     (throw (ex-info "VER must be included in VERS"
                     {:VER version :VERS config/supported-versions})))
 
@@ -132,27 +132,11 @@
               :midp-bytes (time/timestamp-bytes (time/micros->timestamp version us))
               :root (have bytes? root)}]
 
-    (cond
-      ;; Google Protocol
-      (= version 0x00)
-      (build-google-response args)
-
-      ;; IETF (v1-v2)
-      (<= 0x80000001 version 0x80000002)
-      (build-ietf-pre-v3-response (assoc args
-                                         :nonce (have bytes? nonce)))
-
-      ;; IETF (v3-v11)
-      (<= 0x80000003 version 0x8000000b)
-      (build-ietf-pre-v12-response args)
-
-
-      ;; Modern IETF (v3+)
-      (<= 0x8000000c version)
-      (build-current-ietf-response
-       (assoc args
-              :ver-bytes  (e/long->uint32-le version)
-              :vers-bytes (e/u32-list->bytes config/supported-versions)))
-
-      :else
-      (throw (ex-info "Unsupported protocol version for response" {:version version})))))
+    (case (:layout (compat/profile version))
+      :google (build-google-response args)
+      :signed-nonce (build-ietf-pre-v3-response (assoc args :nonce (have bytes? nonce)))
+      :outer-ver (build-ietf-pre-v12-response args)
+      :typed (build-current-ietf-response
+              (assoc args
+                     :ver-bytes (e/long->uint32-le version)
+                     :vers-bytes (e/u32-list->bytes (compat/advertised-versions version)))))))

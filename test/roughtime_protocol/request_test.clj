@@ -10,6 +10,9 @@
 
 (set! *warn-on-reflection* true)
 
+(deftest default-request-is-still-the-typed-draft
+  (is (= [0x8000000c] (:client-vers (rq/parse-request (rq/make-request {}))))))
+
 (deftest parse-happy
   (testing "valid request with NONC + VER"
     (let [nonce (byte-array 32)         ; zeros OK for test

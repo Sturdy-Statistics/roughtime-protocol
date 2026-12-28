@@ -1,5 +1,6 @@
 (ns roughtime-protocol.srv
   (:require
+   [roughtime-protocol.compat :as compat]
    [roughtime-protocol.util :refer [bytes= sha512-bytes]]))
 
 (set! *warn-on-reflection* true)
@@ -15,7 +16,7 @@
   "A single identity can answer an unaddressed request. From draft 10
   onward a supplied SRV must match the cached long-term key identifier."
   [expected {:keys [version message]}]
-  (or (< version 0x8000000a)
+  (or (not (compat/supports-srv? version))
       (let [requested (get message "SRV")]
         (or (nil? requested)
             (and (bytes? requested) (= 32 (alength ^bytes requested))

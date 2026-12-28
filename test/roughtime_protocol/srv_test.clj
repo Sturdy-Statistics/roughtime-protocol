@@ -80,7 +80,7 @@
   (let [{:keys [public other certs]} (identity-fixture)
         respond #(server/respond {:request-bytes % :cert-map certs})]
     (is (util/bytes= (srv/srv-value public) (:srv certs)))
-    (doseq [v [0x8000000a 0x8000000b 0x8000000c]]
+    (doseq [v [1 0x8000000a 0x8000000b 0x8000000c]]
       (testing (util/long->hex v)
         (let [matching (request/make-request {:ver [v] :public-key public})
               absent (request/make-request {:ver [v]})
@@ -100,7 +100,7 @@
 
 (deftest mixed-identity-batches
   (let [{:keys [public other certs]} (identity-fixture)]
-    (doseq [v [0x8000000a 0x8000000b 0x8000000c]]
+    (doseq [v [1 0x8000000a 0x8000000b 0x8000000c]]
       (let [req #(request/make-request {:ver [v] :public-key %})
             requests [(req other) (req public) (with-srv v (byte-array 4)) (req nil) (req other)]
             {:keys [replies rejected response-failed]} (server/batch-respond requests certs)]

@@ -145,7 +145,7 @@
         {:keys [mint midp maxt]} (get-timestamps exchange ver)
 
         ;; tests
-        srep-ok      (sig/verify-srep? srep-bytes online-pub srep-sig)
+        srep-ok      (sig/verify-srep? srep-bytes online-pub srep-sig {:version ver})
         dele-ok      (sig/verify-dele? dele-bytes lt-pub     dele-sig {:version ver})
         ;; NB validate-root throws on validation failure
         _root-ok     (validate-root exchange {:chosen-version ver

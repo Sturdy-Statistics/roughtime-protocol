@@ -12,7 +12,7 @@
 (set! *warn-on-reflection* true)
 
 (deftest assemble-and-verify-response
-  (testing "Full response has expected tags and verifies both signatures"
+  (doseq [version [1 0x8000000c]]
     ;; Keys
     (let [lt      (sign/gen-ed25519-kp)      ; long-term
           lt-prv  (.getPrivate lt)
@@ -25,7 +25,6 @@
           nonce (byte-array 32)
           mint  1700000000
           maxt  1700086400
-          version 0x8000000c
           cert  (rcert/make-certificate onl-pub lt-prv
                                         {:mint-seconds   mint
                                          :maxt-seconds   maxt
@@ -71,7 +70,7 @@
             ;; Convert raw 32-byte key back to a Java PublicKey for verification
             onl-pub-reconstructed (sign/raw-pub32->public-key onl-raw)]
 
-        (is (true? (sig/verify-srep? srepb onl-pub-reconstructed sig))
+        (is (true? (sig/verify-srep? srepb onl-pub-reconstructed sig {:version version}))
             "The SREP signature must be valid for the reconstructed online public key")))))
 
 (deftest assemble-and-verify-response-v11

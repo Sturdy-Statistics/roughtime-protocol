@@ -6,7 +6,7 @@
    [roughtime-protocol.srv :as srv]
    [roughtime-protocol.compat :as compat]
    [roughtime-protocol.packet :as packet]
-   [roughtime-protocol.config :as config :refer [fiducial-version]]))
+   [roughtime-protocol.config :as config]))
 
 (set! *warn-on-reflection* true)
 
@@ -53,7 +53,7 @@
 (defn- build-request
   "Choose a single version for both the message layout and framing."
   [{:keys [ver nonce public-key msg-size]
-    :or {ver      [fiducial-version]
+    :or {ver      config/default-request-versions
          msg-size 1024}}]
   (let [chosen-ver (compat/choose-version ver)
 
@@ -73,17 +73,13 @@
         ;; base message structure
         base-msg (cond-> {"NONC" nonce}
 
-                   ;; VER tag required with 0x80000001
-                   (<= 0x80000001 chosen-ver)
+                   (pos? chosen-ver)
                    (assoc "VER" (e/u32-list->bytes ver))
 
-                   ;; TYPE tag required with 0x8000000c
-                   (<= 0x8000000c chosen-ver)
+                   (compat/typed? chosen-ver)
                    (assoc "TYPE" REQUEST-TYPE)
 
-                   ;; 0x8000000a added optional SRV tag
-                   (and public-key
-                        (<= 0x8000000a chosen-ver))
+                   (and public-key (compat/supports-srv? chosen-ver))
                    (assoc "SRV" (srv/srv-value public-key)))
 
         ;; make a dummy message to compute padding required
@@ -107,11 +103,12 @@
    Accepts the options
 
      * ver: nil or Seq[Integer]
-         Version numbers of the protocol.  Use [0] for Google.
-         Defaults to `config/fiducial-version`.
+         Use [0] for Google, [1] for RFC v1 and [0x8000000c] for typed
+         drafts 14–19. The joint offer is [1 0x8000000c].
+         Defaults to `config/default-request-versions`.
 
      * nonce: byte[]
-         Use 64 bytes for Google and IETF drafts 01–04, 32 bytes from draft 05 onward.
+         Use 64 bytes for Google and IETF drafts 01–04, otherwise 32 bytes.
          Defaults to `util/gen-nonce` of the required size.
 
      * msg-size: integer

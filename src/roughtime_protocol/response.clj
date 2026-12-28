@@ -120,7 +120,7 @@
      "CERT" (have some? cert-bytes)
      "INDX" (e/long->uint32-le (have integer? index))})))
 
-;; IETF protocol, versions 12-15
+;; Typed drafts 14–19 and RFC v1
 
 ;; |--SIG
 ;; |--NONC
@@ -184,32 +184,14 @@
                          (srep/srep-bytes root {:version chosen-version :nonce nonce
                                                 :validity-micros validity-micros})))
         signature  (or signature
-                       (sig/sign-srep srep-bytes online-prv))
+                       (sig/sign-srep srep-bytes online-prv {:version chosen-version}))
         common-args {:srep-bytes srep-bytes
                      :signature signature
                      :cert-bytes cert-bytes
                      :index index
                      :path path}]
-    (cond
-      ;; Google Protocol
-      (= chosen-version 0x00)
-      (build-google-response common-args)
-
-      ;; IETF (v1-v2)
-      (<= 0x80000001 chosen-version 0x80000002)
-      (build-ietf-pre-v3-response (assoc common-args
-                                         :ver chosen-version))
-
-      ;; IETF (v3-v11)
-      (<= 0x80000003 chosen-version 0x8000000b)
-      (build-ietf-pre-v12-response (assoc common-args
-                                          :ver chosen-version
-                                          :nonce nonce))
-
-      ;; Modern IETF (v12+)
-      (<= 0x8000000c chosen-version)
-      (build-current-ietf-response (assoc common-args
-                                          :nonce nonce))
-
-      :else
-      (throw (ex-info "Unsupported protocol version for response" {:version chosen-version})))))
+    (case (:layout (compat/profile chosen-version))
+      :google (build-google-response common-args)
+      :signed-nonce (build-ietf-pre-v3-response (assoc common-args :ver chosen-version))
+      :outer-ver (build-ietf-pre-v12-response (assoc common-args :ver chosen-version :nonce nonce))
+      :typed (build-current-ietf-response (assoc common-args :nonce nonce)))))
