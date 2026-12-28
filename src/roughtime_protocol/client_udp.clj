@@ -53,46 +53,53 @@
       (resolve-host host port))
     (throw (ex-info "No UDP address configured for server" {:addresses addresses}))))
 
+(defn- ceil-ms [ns]
+  ;; DatagramSocket treats a zero timeout as infinite.
+  (inc (quot (dec ns) 1000000)))
+
+(defn- remaining-ns [deadline now]
+  (if deadline (unchecked-subtract (long deadline) (long now)) Long/MAX_VALUE))
+
+(defn- receive-ms [deadline now timeout-ms]
+  (let [left (remaining-ns deadline now)]
+    (when (pos? left) (min timeout-ms (ceil-ms left)))))
+
+(defn- attempt-timing
+  "Return nil when it is too late to send. Sample again after socket setup."
+  [deadline timeout-ms]
+  (let [now (now-ns)]
+    (when-let [ms (receive-ms deadline now timeout-ms)]
+      {:sent-ns now :timeout-ms ms :deadline-ns deadline})))
+
+(defn- open-socket ^DatagramSocket []
+  (DatagramSocket.))
+
 (defn send-udp-once
   "Send req bytes to addr and attempt to receive one reply within timeout-ms.
    Returns {:bytes <byte[]> :from <InetSocketAddress>} or nil on timeout."
   [^InetSocketAddress addr ^bytes req ^long timeout-ms]
-
-  (let [req-len (alength ^bytes req)
-        ;; response should be NO LARGER than request.  nonetheless,
-        ;; allocate some extra buffer for safety
-        rcv-len (max 2048 (* 2 req-len))]
-
-    ;; DatagramSocket()
-    ;; Constructs a datagram socket and binds it to any available port
-    ;; on the local host machine.
-    (with-open [sock (DatagramSocket.)]
-      (.setSoTimeout sock (int timeout-ms))
-
-      (try (.setReceiveBufferSize sock rcv-len)
-           (catch Exception _))
-
-      ;; SEND (explicit destination on the packet; no need to .connect)
-      ;; DatagramPacket(byte[] buf, int length, InetAddress address, int port)
-      ;; Constructs a datagram packet for sending packets of length
-      ;; length to the specified port number on the specified host.
-      (let [send-pkt (DatagramPacket. req req-len
-                                      (.getAddress addr) (.getPort addr))]
-        (.send sock send-pkt))
-
-      ;; RECV
-      ;; DatagramPacket(byte[] buf, int length)
-      ;; Constructs a DatagramPacket for receiving packets of length
-      (let [buf-size rcv-len
-            buf      (byte-array buf-size)
-            recv     (DatagramPacket. buf buf-size)]
-        (try
-          (.receive sock recv)
-          (let [n (.getLength recv)
-                out (Arrays/copyOf ^bytes buf (int n))
-                from (InetSocketAddress. (.getAddress recv) (.getPort recv))]
-            {:bytes out :from from})
-          (catch SocketTimeoutException _ nil))))))
+  (let [timing (or (:timing *retry-context*) (volatile! nil))
+        deadline (:deadline-ns @timing)
+        size (max 2048 (* 2 (alength req)))
+        buf (byte-array size)
+        recv (DatagramPacket. buf size)
+        send-pkt (DatagramPacket. req (alength req) addr)]
+    (with-open [sock (open-socket)]
+      (try (.setReceiveBufferSize sock size)
+           (catch IOException _))
+      ;; Socket setup can take time. Measure backoff from the actual send.
+      (vreset! timing (attempt-timing deadline timeout-ms))
+      (when @timing
+        (.send sock send-pkt)
+        (let [ms (receive-ms deadline (now-ns) timeout-ms)]
+          (vswap! timing assoc :timeout-ms ms)
+          (when ms
+            (.setSoTimeout sock (int ms))
+            (try
+              (.receive sock recv)
+              {:bytes (Arrays/copyOf buf (.getLength recv))
+               :from (.getSocketAddress recv)}
+              (catch SocketTimeoutException _ nil))))))))
 
 ;; RFC 10049 §5 specifies minimum intervals between transmissions. Time
 ;; already spent receiving and verifying a reply counts toward the interval.
@@ -100,12 +107,10 @@
   (let [seconds (min 86400.0 (Math/pow 1.5 (dec failures)))]
     (long (Math/ceil (* 1.0e9 seconds)))))
 
-(defn- ceil-ms [ns]
-  ;; DatagramSocket treats a zero timeout as infinite.
-  (inc (quot (dec ns) 1000000)))
-
-(defn- remaining-ns [deadline now]
-  (if deadline (unchecked-subtract (long deadline) (long now)) Long/MAX_VALUE))
+(defn- no-time! [last-error wait]
+  (throw (or last-error
+             (ex-info "No time for another UDP request within the exchange limit"
+                      {:attempts 0 :retry-after-ns wait}))))
 
 (defn- await-turn
   "Wait only for the unelapsed part of the interval. Never wait past the
@@ -117,13 +122,10 @@
           wait (if sent-ns
                  (max 0 (- (interval-ns failures) (unchecked-subtract now (long sent-ns))))
                  0)]
-      (cond
-        (>= wait remaining)
-        (throw (or last-error
-                   (ex-info "No time for another UDP request within the exchange limit"
-                            {:attempts 0 :retry-after-ns wait})))
-        (pos? wait) (do ((:sleep-ns *retry-context*) wait) (recur))
-        :else remaining))))
+      (when (>= wait remaining) (no-time! last-error wait))
+      (when (pos? wait)
+        ((:sleep-ns *retry-context*) wait)
+        (recur)))))
 
 (defn- with-peer
   "Serialize a peer's queries without holding a global lock during I/O.
@@ -150,9 +152,12 @@
 (defn- request-once
   "Only transport and packet validation errors are retryable. Preserve the
   original error when the query runs out of attempts or time."
-  [^InetSocketAddress addr req timeout verify-src? verify-response]
+  [^InetSocketAddress addr req timing verify-src? verify-response]
   (try
-    (let [{:keys [from] :as reply} (send-udp-once addr req timeout)]
+    ;; Share this attempt's timing only during I/O, including on timeout or error.
+    (let [{:keys [from] :as reply}
+          (binding [*retry-context* (assoc *retry-context* :timing timing)]
+            (send-udp-once addr req (:timeout-ms @timing)))]
       ;; The source port can differ from the destination port.
       (when (and reply (or (not verify-src?)
                            (and from (= (.getAddress addr) (.getAddress ^InetSocketAddress from)))))
@@ -167,7 +172,7 @@
 (defn send-udp
   "Send one packet over UDP, with up to :retries additional attempts (default
   2), :timeout-ms per receive (default 1000) and source IP checking by default.
-  :deadline-ns is an optional absolute monotonic deadline for starting attempts.
+  :deadline-ns is an optional monotonic deadline for sends and receive waits.
   :verify-response must return the verified result or throw ExceptionInfo.
   Without a verifier, return the raw reply and retain any failure history."
   [server-map ^bytes req-bytes
@@ -181,21 +186,23 @@
     (with-peer peer deadline-ns
       (fn [state]
         (loop [attempt 1 last-error nil]
-          (let [remaining (await-turn @state deadline-ns last-error)
-                timeout (min timeout-ms (ceil-ms remaining))
-                sent (now-ns)
-                [result error] (request-once addr req-bytes timeout verify-src? verify-response)]
+          (await-turn @state deadline-ns last-error)
+          (let [timing (volatile! (attempt-timing deadline-ns timeout-ms))
+                [result error] (when @timing
+                                 (request-once addr req-bytes timing verify-src? verify-response))
+                {sent-ns :sent-ns timeout :timeout-ms} @timing]
+            (when-not sent-ns (no-time! last-error 0))
             (if result
               (do
                 ;; A raw packet is not evidence of a successful exchange.
                 (cond
                   verify-response (vreset! state nil)
-                  @state (vswap! state assoc :sent-ns sent))
+                  @state (vswap! state assoc :sent-ns sent-ns))
                 result)
               (let [failure (or error (ex-info "No UDP response received"
                                                {:server server-map :attempts attempt
                                                 :timeout-ms timeout}))]
-                (vreset! state {:sent-ns sent :failures (inc (get @state :failures 0))})
+                (vreset! state {:sent-ns sent-ns :failures (inc (get @state :failures 0))})
                 (if (<= attempt retries)
                   (recur (inc attempt) failure)
                   (throw failure))))))))))
