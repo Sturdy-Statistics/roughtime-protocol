@@ -64,42 +64,24 @@
   (let [left (remaining-ns deadline now)]
     (when (pos? left) (min timeout-ms (ceil-ms left)))))
 
-(defn- attempt-timing
-  "Return nil when it is too late to send. Sample again after socket setup."
-  [deadline timeout-ms]
-  (let [now (now-ns)]
-    (when-let [ms (receive-ms deadline now timeout-ms)]
-      {:sent-ns now :timeout-ms ms :deadline-ns deadline})))
-
-(defn- open-socket ^DatagramSocket []
-  (DatagramSocket.))
-
 (defn send-udp-once
   "Send req bytes to addr and attempt to receive one reply within timeout-ms.
    Returns {:bytes <byte[]> :from <InetSocketAddress>} or nil on timeout."
   [^InetSocketAddress addr ^bytes req ^long timeout-ms]
-  (let [timing (or (:timing *retry-context*) (volatile! nil))
-        deadline (:deadline-ns @timing)
-        size (max 2048 (* 2 (alength req)))
+  (let [size (max 2048 (* 2 (alength req)))
         buf (byte-array size)
         recv (DatagramPacket. buf size)
         send-pkt (DatagramPacket. req (alength req) addr)]
-    (with-open [sock (open-socket)]
+    (with-open [sock (DatagramSocket.)]
+      (.setSoTimeout sock (int timeout-ms))
       (try (.setReceiveBufferSize sock size)
            (catch IOException _))
-      ;; Socket setup can take time. Measure backoff from the actual send.
-      (vreset! timing (attempt-timing deadline timeout-ms))
-      (when @timing
-        (.send sock send-pkt)
-        (let [ms (receive-ms deadline (now-ns) timeout-ms)]
-          (vswap! timing assoc :timeout-ms ms)
-          (when ms
-            (.setSoTimeout sock (int ms))
-            (try
-              (.receive sock recv)
-              {:bytes (Arrays/copyOf buf (.getLength recv))
-               :from (.getSocketAddress recv)}
-              (catch SocketTimeoutException _ nil))))))))
+      (.send sock send-pkt)
+      (try
+        (.receive sock recv)
+        {:bytes (Arrays/copyOf buf (.getLength recv))
+         :from (.getSocketAddress recv)}
+        (catch SocketTimeoutException _ nil)))))
 
 ;; RFC 10049 §5 specifies minimum intervals between transmissions. Time
 ;; already spent receiving and verifying a reply counts toward the interval.
@@ -152,12 +134,9 @@
 (defn- request-once
   "Only transport and packet validation errors are retryable. Preserve the
   original error when the query runs out of attempts or time."
-  [^InetSocketAddress addr req timing verify-src? verify-response]
+  [^InetSocketAddress addr ^bytes req timeout-ms verify-src? verify-response]
   (try
-    ;; Share this attempt's timing only during I/O, including on timeout or error.
-    (let [{:keys [from] :as reply}
-          (binding [*retry-context* (assoc *retry-context* :timing timing)]
-            (send-udp-once addr req (:timeout-ms @timing)))]
+    (let [{:keys [from] :as reply} (send-udp-once addr req timeout-ms)]
       ;; The source port can differ from the destination port.
       (when (and reply (or (not verify-src?)
                            (and from (= (.getAddress addr) (.getAddress ^InetSocketAddress from)))))
@@ -187,22 +166,21 @@
       (fn [state]
         (loop [attempt 1 last-error nil]
           (await-turn @state deadline-ns last-error)
-          (let [timing (volatile! (attempt-timing deadline-ns timeout-ms))
-                [result error] (when @timing
-                                 (request-once addr req-bytes timing verify-src? verify-response))
-                {sent-ns :sent-ns timeout :timeout-ms} @timing]
-            (when-not sent-ns (no-time! last-error 0))
-            (if result
-              (do
-                ;; A raw packet is not evidence of a successful exchange.
-                (cond
-                  verify-response (vreset! state nil)
-                  @state (vswap! state assoc :sent-ns sent-ns))
-                result)
-              (let [failure (or error (ex-info "No UDP response received"
-                                               {:server server-map :attempts attempt
-                                                :timeout-ms timeout}))]
-                (vreset! state {:sent-ns sent-ns :failures (inc (get @state :failures 0))})
-                (if (<= attempt retries)
-                  (recur (inc attempt) failure)
-                  (throw failure))))))))))
+          (let [sent-ns (now-ns)
+                timeout (receive-ms deadline-ns sent-ns timeout-ms)]
+            (when-not timeout (no-time! last-error 0))
+            (let [[result error] (request-once addr req-bytes timeout verify-src? verify-response)]
+              (if result
+                (do
+                  ;; A raw packet is not evidence of a successful exchange.
+                  (cond
+                    verify-response (vreset! state nil)
+                    @state (vswap! state assoc :sent-ns sent-ns))
+                  result)
+                (let [failure (or error (ex-info "No UDP response received"
+                                                 {:server server-map :attempts attempt
+                                                  :timeout-ms timeout}))]
+                  (vreset! state {:sent-ns sent-ns :failures (inc (get @state :failures 0))})
+                  (if (<= attempt retries)
+                    (recur (inc attempt) failure)
+                    (throw failure)))))))))))

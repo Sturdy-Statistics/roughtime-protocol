@@ -7,7 +7,7 @@
             [roughtime-protocol.sign :as sign]
             [roughtime-protocol.tlv :as tlv])
   (:import (clojure.lang ExceptionInfo)
-           (java.net DatagramSocket DatagramSocketImpl InetSocketAddress SocketTimeoutException)))
+           (java.net InetSocketAddress)))
 
 (defn- peer []
   (let [key (sign/gen-ed25519-kp)]
@@ -156,36 +156,6 @@
           (is (identical? failure error)))
         (is (= 1 @sends))
         (is (= {:sent-ns 0 :failures 1} (get @peers (:public-key server))))))))
-
-(deftest socket-setup-and-send-use-the-exchange-budget
-  (let [{:keys [server]} (peer)]
-    (doseq [[deadline setup send-time expected]
-            [[500000000 500000000 0 []]
-             [500000000 100000000 200000000 [[:send 100000000] [:receive 200]]]
-             [500000000 100000000 399999999 [[:send 100000000] [:receive 1]]]
-             [500000000 100000000 400000000 [[:send 100000000]]]
-             [nil 100000000 400000000 [[:send 100000000] [:receive 1000]]]]]
-      (let [clock (atom 0)
-            peers (atom {})
-            events (atom [])
-            timeout-ms (atom nil)
-            ;; Supply an inert implementation so the test never binds a socket.
-            socket (proxy [DatagramSocket] [(proxy [DatagramSocketImpl] [] (close []))]
-                     (setReceiveBufferSize [_] (swap! clock + setup))
-                     (send [_] (swap! events conj [:send @clock]) (swap! clock + send-time))
-                     (setSoTimeout [ms] (reset! timeout-ms ms))
-                     (receive [_]
-                       (swap! events conj [:receive @timeout-ms])
-                       (throw (SocketTimeoutException.))))]
-        (binding [udp/*retry-context* {:peers peers :now-ns #(deref clock)}]
-          (with-redefs [udp/open-socket (constantly socket)]
-            (let [error (error-of #(udp/send-udp server (byte-array 1)
-                                                 {:deadline-ns deadline :retries 0}))]
-              (is (= expected @events))
-              (is (= @timeout-ms (:timeout-ms (ex-data error))))
-              (is (= (if (seq expected) 1 0) (:attempts (ex-data error))))
-              (is (= (when (seq expected) {:sent-ns setup :failures 1})
-                     (get @peers (:public-key server)))))))))))
 
 (deftest malformed-and-unrelated-signed-replies
   (let [{:keys [server certs]} (peer)
