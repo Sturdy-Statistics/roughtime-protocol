@@ -27,6 +27,15 @@
 (defn- raw-response [reply]
   (:message (packet/decode-packet (get-in reply [:response-bytes :bytes]) {:min-size-bytes 0})))
 
+(defn- packet-with-offers
+  "Simulate a peer sending a VER list our own client would never issue."
+  [version offers]
+  (-> (request/make-request-msg {:ver [version]})
+      tlv/decode-rt-message
+      (assoc "VER" (e/u32-list->bytes offers))
+      tlv/encode-rt-message
+      packet/encode-packet))
+
 (deftest signed-exchange-with-extensions
   (doseq [v [1 0x8000000c]]
     (let [value (u/u8-ba 1 2 3 4)
@@ -52,7 +61,7 @@
 
 (deftest request-version-lists
   (doseq [offers [[config/fiducial-version] [0x80000008 config/fiducial-version]
-                  [0x80000005 0x80000007]]] ; no overlap, server can choose another version
+                  [config/fiducial-version 0xffffffff]]]
     (testing (str "offered " offers)
       (let [exchange (-> (request/make-request {:ver offers}) respond client/response->exchange)
             srep (get-in exchange [:parsed "SREP"])]
@@ -105,9 +114,10 @@
     (is (= [0x8000000c] (get-in exchange [:parsed "SREP" "VERS"])))))
 
 (deftest request-framing-follows-the-negotiated-format
-  (let [packet (request/make-request {:ver config/supported-versions})]
+  (let [offers [1 0x80000008 0x8000000c]
+        packet (request/make-request {:ver offers})]
     (is (= (alength packet) (:packet-len (packet/decode-packet packet))))
-    (is (= config/supported-versions (:client-vers (request/parse-request packet))))
+    (is (= offers (:client-vers (request/parse-request packet))))
     (is (= :ok (client/validate-response (client/response->exchange (respond packet)))))))
 
 (deftest response-ver-remains-a-single-word
@@ -158,7 +168,7 @@
   ;; the signed server list to simulate a peer that also supports draft 07.
   (doseq [offers [[0x80000007] [0x80000005 0x80000007]]]
     (testing (str "offered " offers)
-      (let [reply (respond (request/make-request {:ver offers}))
+      (let [reply (respond (packet-with-offers config/fiducial-version offers))
             versions (e/u32-list->bytes [0x80000007 config/fiducial-version])
             skipped (edited-reply reply ["SREP" "VERS"] versions)]
         (is (= :ok (result reply)) "No shared version permits a fallback")
@@ -204,8 +214,10 @@
   (let [certs (server/mint-new-certificate-map (.getPrivate (sign/gen-ed25519-kp)))
         v10 0x8000000a
         v11 0x8000000b
-        requests (mapv #(request/make-request {:ver %})
-                       [[v10] [v10 v10] [v10 v11 v10] [v11 v10]])]
+        requests [(request/make-request {:ver [v10]})
+                  (packet-with-offers v10 [v10 v10])
+                  (packet-with-offers v11 [v10 v11 v10])
+                  (request/make-request {:ver [v11 v10]})]]
     (is (= {:replies [true false false true] :rejected 2 :response-failed 0}
            (update (server/batch-respond requests certs) :replies #(mapv bytes? %))))))
 

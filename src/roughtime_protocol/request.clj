@@ -55,7 +55,7 @@
   [{:keys [ver nonce public-key msg-size]
     :or {ver      config/default-request-versions
          msg-size 1024}}]
-  (let [chosen-ver (compat/choose-version ver)
+  (let [chosen-ver (compat/outgoing-version ver)
 
         nonce-len  (compat/required-nonce-length chosen-ver)
         nonce      (or nonce
@@ -103,8 +103,9 @@
    Accepts the options
 
      * ver: nil or Seq[Integer]
-         Use [0] for Google, [1] for RFC v1 and [0x8000000c] for typed
-         drafts 14–19. The joint offer is [1 0x8000000c].
+         Use [0] or nil for Google, [1] for RFC v1 and [0x8000000c] for typed
+         drafts 14–19. The joint offer is [1 0x8000000c]. Include at least one
+         enabled version and use compatible nonce lengths.
          Defaults to `config/default-request-versions`.
 
      * nonce: byte[]

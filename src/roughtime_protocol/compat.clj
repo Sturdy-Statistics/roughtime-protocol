@@ -105,28 +105,57 @@
       (throw (ex-info "TYPE must be 0 in a request" {:TYPE value}))))
   :ok)
 
+(defn- checked-version
+  "Apply the selected version's VER rules to the entire list, including unknown IDs."
+  [offers]
+  (when (empty? offers)
+    (throw (ex-info "VER must contain at least one uint32 entry" {})))
+  (let [chosen (choose-version offers)]
+    (when (zero? chosen)
+      (throw (ex-info "VER cannot select Google" {:VER offers})))
+    (case (:offers (profile chosen))
+      :any nil
+      :distinct
+      (when-not (apply distinct? offers)
+        (throw (ex-info "VER must not contain duplicate versions" {:VER offers})))
+      :sorted
+      (do
+        (when (> (count offers) 32)
+          (throw (ex-info "VER must contain 1..32 uint32 entries"
+                          {:vers offers :count (count offers)})))
+        (when-not (apply < offers)
+          (throw (ex-info "VER must be strictly ascending (no duplicates)" {:VER offers})))))
+    chosen))
+
 (defn validate-and-return-vers
-  "Return the full offer and selected version. Validate the complete list,
-   including unknown entries, using the selected version's rules."
+  "Decode an incoming VER. A server may fall back when no version is shared."
   [^bytes vrs]
   (if (nil? vrs)
     {:client-vers [0] :chosen-ver (choose-version nil)}
-    (let [offers (e/bytes->u32-list vrs)
-          chosen (choose-version offers)]
-      (when (empty? offers)
-        (throw (ex-info "VER must contain at least one uint32 entry" {})))
-      (when (zero? chosen)
-        (throw (ex-info "VER cannot select Google" {:VER offers})))
-      (case (:offers (profile chosen))
-        :any nil
-        :distinct
-        (when-not (apply distinct? offers)
-          (throw (ex-info "VER must not contain duplicate versions" {:VER offers})))
-        :sorted
-        (do
-          (when (> (count offers) 32)
-            (throw (ex-info "VER must contain 1..32 uint32 entries"
-                            {:vers offers :count (count offers)})))
-          (when-not (apply < offers)
-            (throw (ex-info "VER must be strictly ascending (no duplicates)" {:VER offers})))))
-      {:client-vers offers :chosen-ver chosen})))
+    (let [offers (e/bytes->u32-list vrs)]
+      {:client-vers offers :chosen-ver (checked-version offers)})))
+
+(defn outgoing-version
+  "Choose a request format that can carry every known offer (RFC 10049 §5.1.1)."
+  [offers]
+  (cond
+    (or (nil? offers) (= [0] offers))
+    (choose-version nil)
+
+    ;; Check before encoding, which narrows each value to 32 bits.
+    (not (and (sequential? offers)
+              (every? #(and (integer? %) (<= 1 % 0xffffffff)) offers)))
+    (throw (ex-info "VER must list positive uint32 IDs. Use [0] alone for Google."
+                    {:VER offers}))
+
+    :else
+    (let [chosen (checked-version offers)
+          size (required-nonce-length chosen)]
+      ;; The server's fallback does not count as a version offered by the client.
+      (when-not (some #{chosen} offers)
+        (throw (ex-info "VER must include a supported version" {:VER offers})))
+      (doseq [known (keep profiles offers)]
+        (when-not (= size (:nonce-size known))
+          (throw (ex-info "VER cannot mix versions requiring different NONC lengths"
+                          {:VER offers}))))
+      chosen)))

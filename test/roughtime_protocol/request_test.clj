@@ -13,6 +13,39 @@
 (deftest default-request-is-still-the-typed-draft
   (is (= [0x8000000c] (:client-vers (rq/parse-request (rq/make-request {}))))))
 
+(deftest invalid-outgoing-offers
+  (doseq [[label offers]
+          [["empty" []]
+           ["negative" [-1 1]]
+           ["would wrap to v1" [0x100000001]]
+           ["fractional ID" [1 2.5]]
+           ["Google mixed with IETF" [0 1]]
+           ["Google mixed with an unknown version" [0 2]]
+           ["no enabled version" [2 0xffffffff]]
+           ["incompatible RFC nonce" [1 0x80000001]]
+           ["incompatible draft nonces" [0x80000004 0x80000006]]
+           ["duplicate in draft 10" [0x8000000a 0x8000000a]]
+           ["duplicate unknown ID in draft 11" [2 0x8000000b 2]]
+           ["duplicate RFC version" [1 1]]
+           ["descending RFC offer" [0x8000000c 1]]
+           ["descending typed draft offer" [0x8000000c 2]]
+           ["33 entries" (range 1 34)]]]
+    (testing label
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"VER" (rq/make-request {:ver offers})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"VER" (rq/make-request-msg {:ver offers}))))))
+
+(deftest valid-outgoing-offers
+  (doseq [offers [[0] [1 0xffffffff] (range 1 33)
+                  [0x80000001 0x80000003]
+                  [0x80000006 0x80000008 0x8000000c]
+                  [0x80000009 0x80000009] ; duplicates allowed before draft 10
+                  [0x8000000b 0x8000000a] ; unique, order unrestricted
+                  (cons 0x8000000a (range 2 34))]]
+    (is (= offers (:client-vers (rq/parse-request (rq/make-request {:ver offers}))))
+        (str "Preserve the offer " offers)))
+  (is (= 0 (:version (rq/parse-request (rq/make-request {:ver nil}))))
+      "An explicit nil still requests bare Google framing"))
+
 (deftest parse-happy
   (testing "valid request with NONC + VER"
     (let [nonce (byte-array 32)         ; zeros OK for test
@@ -87,8 +120,7 @@
 (deftest version-negotiation-scenarios
   (testing "client sends multiple versions including one we support"
     (let [nonce (byte-array 32)
-          ;; Client supports Draft 1, Draft 15, and a future Draft 99
-          vers  [0x80000001 0x8000000c 0x800000ff]
+          vers  [0x80000008 0x8000000c 0x800000ff]
           msg   (rq/make-request-msg {:ver vers :nonce nonce})
           pkt   (packet/encode-packet msg)
           out   (rq/parse-request pkt)]
@@ -96,10 +128,9 @@
       (is (= 32 (alength ^bytes (:nonce out))))))
 
   (testing "client sends only unsupported versions"
-    (let [nonce (byte-array 32)
-          vers  [0x80000005 0x80000007]  ; these are expired
-          msg   (rq/make-request-msg {:ver vers :nonce nonce})
-          pkt   (packet/encode-packet msg)]
+    (let [pkt (padded-request {"NONC" (byte-array 32)
+                               "TYPE" rq/REQUEST-TYPE
+                               "VER" (e/u32-list->bytes [0x80000005 0x80000007])})]
       ;; should default to 0x8000000c
       (is (= fiducial-version (:version (rq/parse-request pkt)))))))
 

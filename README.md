@@ -66,11 +66,18 @@ Drafts 05 and 07 are disabled.
 
 The low-level request builder defaults to the typed draft. To request RFC v1
 alone, pass `:ver [1]`. To offer both typed formats, pass `:ver [1 0x8000000c]`.
-The list must contain 1–32 distinct IDs in increasing numeric order. Order on
-the wire does not indicate preference. The server prefers v1, then the
-latest enabled draft in the offer. A draft-only peer can select the draft.
-With no shared version the server retains the typed draft fallback.
-An unversioned Google message follows its own path.
+
+Both request builders check the offer before encoding it. Use `:ver [0]`
+alone for Google. IETF offers must contain positive 32-bit unsigned integers
+and include at least one enabled version. Unknown IDs are preserved.
+Drafts 01–04 require a 64-byte nonce, so offer them separately from versions
+that require 32 bytes.
+
+[RFC v1](https://www.rfc-editor.org/rfc/rfc10049.html#section-5.1.1) and
+typed drafts require 1–32 distinct IDs in increasing numeric order. Drafts
+10 and 11 require unique IDs in any order. The server prefers v1, then
+the latest enabled draft in the offer. A draft-only peer can select the
+draft. With no shared version the server retains the typed draft fallback.
 
 Both typed formats sign the selected `VER` and the sorted list of supported
 versions, `VERS`. RFC replies omit the reserved value zero. Draft replies
