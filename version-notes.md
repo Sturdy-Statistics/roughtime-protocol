@@ -23,4 +23,5 @@
 | 0x8000000c | 19 | Editorial changes. |
 | 0x00000001 | [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049.html#section-5) | Keep the typed layout. Use Roughtime in place of RoughTime in both signature contexts. UDP port 5319. |
 
-This library supports UDP only. Client exponential backoff remains open.
+This library supports UDP only. [Client retries](README.md#udp-retries)
+use exponential backoff across all supported wire versions.

@@ -55,19 +55,6 @@
      :server-map    server-map
      :now           (util/now-seconds)}))
 
-(defn make-request
-  "Send a UDP request and return the decoded exchange for validate-response.
-   The server map's optional :msg-size sets the message size before framing
-   (default 1024 bytes). Omit :nonce to generate a fresh one."
-  [server-map & {:keys [nonce]}]
-  (let [req-raw   (build-request-packet server-map nonce)
-        opts      {:timeout-ms 1000 :retries 2 :verify-src? true}
-        resp-raw  (udp/send-udp server-map req-raw opts)]
-
-    (response->exchange {:request-bytes req-raw
-                         :response-bytes resp-raw
-                         :server-map server-map})))
-
 (defn- get-signed-data
   "Check the response header and extract the original bytes for signature verification."
   [exchange version]
@@ -173,6 +160,28 @@
                                        :srep-sig          (hx srep-sig)})))
 
     :ok))
+
+(defn make-request
+  "Send and verify a UDP exchange. Retries reuse the same packet and nonce.
+  The server map's :msg-size defaults to 1024 bytes before framing. Options
+  include :nonce, :retries (2), :timeout-ms (1000 per receive), and an optional
+  :max-elapsed-ns budget for the entire query. Return :elapsed-ns through final
+  decoding so the caller can identify a late but valid reply."
+  [server-map & {:keys [nonce retries timeout-ms max-elapsed-ns]
+                 :or {retries 2 timeout-ms 1000}}]
+  (let [start (udp/now-ns)
+        request (build-request-packet server-map nonce)
+        verify (fn [response]
+                 (let [exchange (response->exchange {:request-bytes request
+                                                     :response-bytes response
+                                                     :server-map server-map})
+                       elapsed (unchecked-subtract (udp/now-ns) start)]
+                   (when (= :ok (validate-response exchange))
+                     (assoc exchange :elapsed-ns elapsed))))]
+    (udp/send-udp server-map request
+                  {:timeout-ms timeout-ms :retries retries :verify-src? true
+                   :deadline-ns (when max-elapsed-ns (unchecked-add start (long max-elapsed-ns)))
+                   :verify-response verify})))
 
 (defn process-time
   "Report the reply's wire version, whole Unix seconds and the precise

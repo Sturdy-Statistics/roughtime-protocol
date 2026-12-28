@@ -9,10 +9,8 @@ wire formats.
 - selected IETF drafts through [draft 19](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-19.html)
 - [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049.html) version 1 (Ed25519)
 
-The published 0.3.0 release predates RFC v1. This library supports UDP only.
-The client still uses fixed retry intervals. Exponential backoff as specified
-in [RFC 10049 §5](https://www.rfc-editor.org/rfc/rfc10049.html#section-5)
-remains open.
+The published 0.3.0 release predates RFC v1 and [exponential backoff](#udp-retries).
+This library supports UDP only. A timeout never triggers a TCP connection.
 
 The companion applications use this library for packet handling and verification.
 
@@ -111,6 +109,33 @@ before a lookup or send.
 The reply must come from the resolved IP address. The source port may
 differ because some servers reply from another UDP port.
 
+### UDP retries
+
+`client/make-request` sends the same packet and nonce up to three times.
+It verifies each candidate reply before returning the exchange. Timeouts,
+socket errors, a wrong source IP, malformed replies and failed verification
+all count as failures. On exhaustion it throws the final error.
+
+Following [RFC 10049 §5](https://www.rfc-editor.org/rfc/rfc10049.html#section-5),
+the minimum time between sends starts at one second, grows by a factor of
+1.5 per failure and stops growing at 24 hours. Time spent receiving and
+checking a reply counts toward the wait. With two one-second timeouts,
+the earliest sends are at 0, 1 and 2.5 seconds.
+
+The client remembers failures by long-term public key within the current
+process, across queries, ports and versions. Queries to the same key run
+in sequence. Only a verified exchange clears its history. Low-level
+`client-udp/send-udp` calls without `:verify-response` return raw packets
+and cannot clear prior failures.
+
+Use `:retries` for the number of additional attempts (default 2) and
+`:timeout-ms` for each receive timeout (default 1000). The optional
+`:max-elapsed-ns` limits waits and retries for the whole query. If a reply
+is already in flight, it can still verify after this limit. The returned
+`:elapsed-ns` measures from request construction through final decoding,
+including DNS, previous attempts and waits. It excludes the final signature
+and proof checks.
+
 ### Client decoding
 
 `client/response->exchange` checks the request framing and decodes its `VER`
@@ -119,7 +144,9 @@ as a vector, even for a single offer. Google requests omit it. In a response,
 messages directly, use `(tlv/decode-rt-message-recursive message :request)`
 for requests. The one-argument form decodes responses.
 
-Call `client/validate-response` before using `client/process-time`. The client
+For exchanges assembled with `client/response->exchange`, call
+`client/validate-response` before using `client/process-time`.
+`client/make-request` already performs this validation. The client
 checks the framing and required fields for the response version before
 verifying the signatures and Merkle proof. Unknown extensions remain available as bytes.
 Verification uses the original request and signed bytes, including extensions.
