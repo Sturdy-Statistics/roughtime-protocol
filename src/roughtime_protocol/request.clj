@@ -52,6 +52,14 @@
        :message message
        :message-len message-len})))
 
+(defn- request-srv [version public-key]
+  (let [required (get-in (compat/profile version) [:scheme :public-key-size])
+        length (when (bytes? public-key) (alength ^bytes public-key))]
+    (when-not (= required length)
+      (throw (ex-info (str "Expected :public-key to be a " required "-byte array")
+                      {:field :public-key :version version :required-len required :len length})))
+    (srv/srv-value public-key)))
+
 (defn- build-request
   "Choose a single version for both the message layout and framing."
   [{:keys [ver nonce public-key msg-size]
@@ -81,8 +89,8 @@
                    (compat/typed? chosen-ver)
                    (assoc "TYPE" REQUEST-TYPE)
 
-                   (and public-key (compat/supports-srv? chosen-ver))
-                   (assoc "SRV" (srv/srv-value public-key)))
+                   (and (some? public-key) (compat/supports-srv? chosen-ver))
+                   (assoc "SRV" (request-srv chosen-ver public-key)))
 
         ;; make a dummy message to compute padding required
         temp-msg  (tlv/encode-rt-message (assoc base-msg pad-tag (byte-array 0)))
@@ -120,9 +128,9 @@
          add a 12-byte header. Google sends the bare message.
 
      * public-key: byte[]
-         Long-term public key for the server.  If specified, and if the protocol
-         version allows, we add a SRV tag to the request corresponding to this
-         key.
+         Optional long-term wire key for SRV. Use 32 bytes for Ed25519 or
+         52 bytes for P-384, including the three padding bytes. Versions
+         without SRV ignore this option.
 
    Returns request packet as a byte[]."
   ^bytes [opts]

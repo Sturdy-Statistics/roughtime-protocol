@@ -76,6 +76,27 @@
     (is (= srv (u/bytes->hex-string (message "SRV"))))
     (is (u/bytes= nonce (message "NONC")))))
 
+(deftest raw-request-key-widths
+  (let [{:keys [public-key srv]} (first (:srv fixtures))
+        padded (u/hex-string->bytes public-key)
+        ed-key (u/b64->bytes (:public-key (config/ecosystem "SturdyStatistics-v1")))]
+    (doseq [build [#'request/make-request #'request/make-request-msg]]
+      (let [selector #(get-in (packet/decode-packet (build %)) [:message "SRV"])]
+        (is (= srv (u/bytes->hex-string (selector {:ver [version] :public-key padded}))))
+        (is (u/bytes= (srv/srv-value ed-key) (selector {:ver [1] :public-key ed-key})))
+        (is (nil? (selector {:ver [version]})))
+        (is (nil? (selector {:ver [0x80000009] :public-key padded}))))
+      (doseq [[label offers key]
+              [["unpadded P-384 point" [version] (u/slice padded 0 49)]
+               ["Ed25519 key for P-384" [version] ed-key]
+               ["P-384 key for RFC v1" [1] padded]
+               ["short key for a mixed draft offer" [0x80000009 0x8000000c] (byte-array 31)]
+               ["false as a key" [1] false]
+               ["Base64 instead of raw bytes" [version] (u/bytes->b64 padded)]]]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #":public-key"
+                              (build {:ver offers :public-key key}))
+            (str build " should reject " label))))))
+
 (deftest reject-mixed-schemes
   (doseq [offers [[1 version] [version version] [version 0x90000001]]]
     (is (thrown? clojure.lang.ExceptionInfo (compat/outgoing-version offers))))
