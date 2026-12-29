@@ -154,6 +154,9 @@
     (throw (ex-info "VER must list positive uint32 IDs. Use [0] alone for Google."
                     {:VER offers}))
 
+    (some #{p384-version} offers)
+    (throw (ex-info "P-384 is available for verification only" {:VER offers}))
+
     :else
     (let [chosen (checked-version offers)
           size (required-nonce-length chosen)]

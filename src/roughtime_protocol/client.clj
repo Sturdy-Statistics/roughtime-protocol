@@ -5,6 +5,7 @@
    [roughtime-protocol.tlv        :as tlv]
    [roughtime-protocol.compat     :as compat]
    [roughtime-protocol.merkle     :as merkle]
+   [roughtime-protocol.p384       :as p384]
    [roughtime-protocol.packet     :as packet]
    [roughtime-protocol.request    :as request]
    [roughtime-protocol.response-fields :as fields]
@@ -14,24 +15,35 @@
 
 (set! *warn-on-reflection* true)
 
+(defn- key-decoder [key-type]
+  (case key-type
+    "ed25519" sign/raw-pub32->public-key
+    "ecdsa-p384" p384/decode-public-key
+    (throw (ex-info "Unsupported :public-key-type" {:field :public-key-type}))))
+
 (defn parse-server-key
-  "Decode a Base64 Ed25519 server key. Return the raw bytes for SRV and
-   the public key for delegation verification, or throw ExceptionInfo."
-  [s]
-  (when-not (string? s)
-    (throw (ex-info "Expected a Base64 string for :public-key" {:field :public-key})))
-  (try
-    (let [raw (util/b64->bytes s)]
-      {:raw raw :key (sign/raw-pub32->public-key raw)})
-    (catch IllegalArgumentException ex
-      (throw (ex-info "Invalid :public-key. Expected a Base64-encoded Ed25519 key (32 bytes)."
-                      {:field :public-key} ex)))))
+  "Decode a Base64 pin (Ed25519 by default). Return the wire bytes for SRV
+   and the public key for delegation verification, or throw ExceptionInfo."
+  ([s] (parse-server-key s "ed25519"))
+  ([s key-type]
+   (when-not (string? s)
+     (throw (ex-info "Expected a Base64 string for :public-key" {:field :public-key})))
+   (try
+     (let [raw (util/b64->bytes s)]
+       {:raw raw :key ((key-decoder key-type) raw)})
+     (catch IllegalArgumentException ex
+       (let [expected (if (= key-type "ecdsa-p384") "P-384 key (52 bytes)" "Ed25519 key (32 bytes)")]
+         (throw (ex-info (str "Invalid :public-key. Expected a Base64-encoded " expected ".")
+                         {:field :public-key} ex)))))))
 
 (defn build-request-packet
   "Build a request for the server's :version-no and base64 :public-key.
    Omit :msg-size to use the request builder's default message length.
    Pass nil for nonce to generate one of the required length."
-  ^bytes [{:keys [public-key version-no msg-size]} ^bytes nonce]
+  ^bytes [{:keys [public-key public-key-type version-no msg-size]
+           :or {public-key-type "ed25519"}} ^bytes nonce]
+  (when-not (= "ed25519" public-key-type)
+    (throw (ex-info "UDP requests currently require an Ed25519 pin" {:field :public-key-type})))
   (request/make-request
    (cond-> {:public-key (:raw (parse-server-key public-key))
             :ver [version-no]
@@ -69,13 +81,14 @@
 
 (defn- get-public-keys
   [{:keys [parsed server-map]}]
-  (let [path ["CERT" "DELE" "PUBK"]]
-    {:lt-pub (:key (parse-server-key (:public-key server-map)))
+  (let [path ["CERT" "DELE" "PUBK"]
+        key-type (get server-map :public-key-type "ed25519")]
+    {:lt-pub (:key (parse-server-key (:public-key server-map) key-type))
      :online-pub
      (try
-       (sign/raw-pub32->public-key (get-in parsed path))
+       ((key-decoder key-type) (get-in parsed path))
        (catch IllegalArgumentException ex
-         (throw (ex-info "CERT.DELE.PUBK is an invalid Ed25519 public key"
+         (throw (ex-info (str "CERT.DELE.PUBK is an invalid " key-type " public key")
                          {:field "PUBK" :path path} ex))))}))
 
 (defn- get-timestamps
@@ -118,7 +131,9 @@
 
 (defn validate-response
   "Check the version-specific fields, signed bytes, proof and validity period.
-  Return :ok on success or throw ExceptionInfo on validation failure."
+   Experimental P-384 requires an explicit :version-no and :public-key-type
+   in the server map and a request offering only that version.
+   Return :ok on success or throw ExceptionInfo on validation failure."
   [exchange & {:keys [overrides]}]
   (let [ver (fields/validate! exchange)
         ;; signed data (bytes)

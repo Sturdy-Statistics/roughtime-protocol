@@ -64,6 +64,22 @@ in the batch. Every request keeps its original position in `:replies`.
 IETF draft 00 is unversioned and has no separate implementation.
 Drafts 05 and 07 are disabled.
 
+### Experimental P-384 verification
+
+The library can verify recorded exchanges from
+[Roughenough's P-384 experiment](https://github.com/int08h/roughenough/blob/aa28f53a3ce0df7f975a1d612d991ea480a35abd/doc/P384-SPEC-DELTA.md).
+The request must offer only `0x80000384`. The server map must specify
+`:version-no 0x80000384`, `:public-key-type "ecdsa-p384"` and the pinned
+`:public-key` in Base64. The key encodes a 49-byte compressed point followed
+by three zero bytes. Verification rejects fallback between signing schemes.
+
+Pass the original request and response packets to `client/response->exchange`,
+then call `client/validate-response` before using `client/process-time`.
+The [offline tests](test/roughtime_protocol/p384_test.clj) replay the
+[published examples](test-resources/p384/vectors.edn), including a batch of 64.
+Run them with `clojure -M:test -n roughtime-protocol.p384-test`.
+The UDP client, signing functions and server still use Ed25519 only.
+
 ### Negotiation and signatures
 
 The low-level request builder defaults to the typed draft. To request RFC v1

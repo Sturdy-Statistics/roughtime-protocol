@@ -69,6 +69,9 @@
   (is (not (some #{version} (compat/advertised-versions 1))))
   (is (= 1 (compat/choose-version [1 version])))
   (is (thrown? clojure.lang.ExceptionInfo (compat/outgoing-version [version])))
+  (is (thrown? clojure.lang.ExceptionInfo (compat/outgoing-version [1 version])))
+  (let [server (assoc (config/ecosystem "SturdyStatistics-v1") :public-key-type "ecdsa-p384")]
+    (is (thrown? clojure.lang.ExceptionInfo (client/build-request-packet server nil))))
   (let [key (.getPrivate (ed/gen-ed25519-kp))]
     (doseq [sign [sig/sign-dele sig/sign-srep]]
       (is (thrown? clojure.lang.ExceptionInfo
@@ -141,3 +144,67 @@
       (let [bad (aclone sig)]
         (System/arraycopy value 0 bad offset 48)
         (is (false? (sig/verify-srep? data key bad {:version version})))))))
+
+(deftest replay-published-exchanges
+  (doseq [{:keys [name midpoint radius] :as fixture} (:exchanges fixtures)]
+    (testing name
+      (let [x (exchange fixture)]
+        (when (is (= :ok (client/validate-response x)))
+          (let [{:keys [response-version midp radi-micros]} (client/process-time x)]
+            (is (= version response-version))
+            (is (= midpoint midp))
+            (is (= (* 1000000 radius) radi-micros))))))))
+
+(deftest require-an-explicit-p384-pin
+  (let [x (exchange (first (:exchanges fixtures)))
+        wrong-key (u/bytes->b64 (u/hex-string->bytes (first (:keys fixtures))))]
+    (doseq [bad [(update x :server-map dissoc :public-key-type)
+                 (assoc-in x [:server-map :public-key-type] "ed25519")
+                 (assoc-in x [:server-map :version-no] 1)
+                 (update x :server-map dissoc :version-no)
+                 (assoc-in x [:request "VER"] [1])
+                 (assoc-in x [:request "VER"] [1 version])]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"P-384" (client/validate-response bad))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid delegation signature"
+                          (client/validate-response (assoc-in x [:server-map :public-key] wrong-key))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"PUBK"
+                          (client/validate-response
+                           (assoc-in x [:parsed "CERT" "DELE" "PUBK"] (byte-array 52)))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"public-key"
+                          (client/validate-response (assoc-in x [:server-map :public-key]
+                                                              (u/bytes->b64 (byte-array 52)))))))
+  (testing "even a valid Ed25519 exchange must agree with its pin"
+    (let [{:keys [public-key request response]}
+          (first (:responses (edn/read-string (slurp (io/resource "rfc10049/erratum-9238.edn")))))
+          x (client/response->exchange
+             {:request-bytes (u/b64->bytes request)
+              :response-bytes {:bytes (u/b64->bytes response)}
+              :server-map {:version-no 1 :public-key-type "ed25519" :public-key public-key}})]
+      (is (= :ok (client/validate-response x)))
+      (doseq [bad [(assoc-in x [:server-map :version-no] version)
+                   (assoc-in x [:server-map :public-key-type] "ecdsa-p384")
+                   (assoc-in x [:request "VER"] [version])]]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"P-384" (client/validate-response bad)))))))
+
+(defn- flip-byte [^bytes bs]
+  (let [copy (aclone bs)]
+    (aset-byte copy 0 (unchecked-byte (bit-xor 1 (aget copy 0))))
+    copy))
+
+(deftest reject-tampered-packet
+  (let [{:keys [server-map request-bytes resp-bytes]} (exchange (second (:exchanges fixtures)))
+        wire (:message (packet/decode-packet (:bytes resp-bytes) :min-size-bytes 0))
+        cert (tlv/decode-rt-message (wire "CERT"))
+        verify (fn [fields]
+                 (client/validate-response
+                  (client/response->exchange
+                   {:server-map server-map :request-bytes request-bytes
+                    :response-bytes {:bytes (packet/encode-packet (tlv/encode-rt-message fields))}})))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid delegation signature"
+                          (verify (assoc wire "CERT" (tlv/encode-rt-message (update cert "SIG" flip-byte))))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid exchange signature"
+                          (verify (update wire "SIG" flip-byte))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Failed ROOT check"
+                          (verify (update wire "PATH" flip-byte))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"NONC"
+                          (verify (update wire "NONC" flip-byte))))))

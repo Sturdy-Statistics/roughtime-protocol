@@ -26,6 +26,16 @@
   [response]
   (or (get-in response ["SREP" "VER"]) (get response "VER") 0))
 
+(defn- validate-p384-pin [request {:keys [version-no public-key-type]} v]
+  ;; A disjoint VER/VERS fallback must never change the pinned signing scheme.
+  (let [p384 compat/p384-version
+        offers (get request "VER")]
+    (when (or (= p384 v) (= p384 version-no) (= "ecdsa-p384" public-key-type)
+              (some #{p384} offers))
+      (when-not (and (= p384 v version-no) (= "ecdsa-p384" public-key-type)
+                     (= [p384] offers))
+        (invalid! ["VER"] "must match the P-384 key type, pin and single version offer")))))
+
 (defn- validate-version [request response v]
   (let [outer (get response "VER")
         signed (get-in response ["SREP" "VER"])]
@@ -34,7 +44,7 @@
       (when (or outer signed (contains? request "VER"))
         (invalid! ["VER"] "must identify an IETF version"))
 
-      (not (contains? config/supported-versions-set v))
+      (not (or (= compat/p384-version v) (contains? config/supported-versions-set v)))
       (invalid! (if signed ["SREP" "VER"] ["VER"]) "is unsupported")
 
       (compat/typed? v)
@@ -80,7 +90,7 @@
 
 (defn validate!
   "Check the wire layout of an exchange and return the version to verify."
-  [{:keys [request parsed]}]
+  [{:keys [request parsed server-map]}]
   (required parsed ["SREP"])
   (required parsed ["CERT"])
   (required parsed ["CERT" "DELE"])
@@ -90,6 +100,7 @@
   (required parsed ["SREP" "MIDP"])
   (let [v (version parsed)
         radius (required parsed ["SREP" "RADI"])]
+    (validate-p384-pin request server-map v)
     (validate-version request parsed v)
     (let [{:keys [signature-size public-key-size]} (:scheme (compat/profile v))]
       (require-bytes parsed ["SIG"] signature-size)
