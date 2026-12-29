@@ -1,37 +1,41 @@
 # roughtime-protocol
 
-`roughtime-protocol` implements the Roughtime packet formats and signature
-checks in Clojure. This branch supports UDP exchanges using the following
-wire formats.
+`roughtime-protocol` implements Roughtime packet formats and signature
+checks in Clojure. It supports the following wire formats over UDP.
 
-- the original Google specification
-  https://roughtime.googlesource.com/roughtime/+/HEAD/PROTOCOL.md
+- the [original Google specification](https://roughtime.googlesource.com/roughtime/+/HEAD/PROTOCOL.md)
 - selected IETF drafts through [draft 19](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-19.html)
 - [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049.html) version 1 (Ed25519)
 - [experimental P-384](#experimental-p-384-client) for explicit requests and a [separate server identity](#experimental-p-384-server)
 
-The published 0.3.0 release predates RFC v1 and [exponential backoff](#udp-retries).
-This library supports UDP only. A timeout never triggers a TCP connection.
+The library supports UDP only. A timeout never triggers a TCP connection.
 
-From the companion `roughtime-client` checkout, run `clojure -X:test` for
-the offline suite. With `roughtime-server` alongside the client, run
-`clojure -X:test:loopback` for signed IPv4 and IPv6 exchanges. To exercise
-local protocol changes in a companion application, select
-`{:local/root "../roughtime-protocol"}` for this library in that
-application's `deps.edn`.
-The [client examples](https://github.com/Sturdy-Statistics/roughtime-client#rfc-v1-and-typed-drafts)
-show how to check the selected version.
+## Getting started
 
-The companion applications use this library for packet handling and verification.
-
-* [roughtime-client](https://github.com/Sturdy-Statistics/roughtime-client) for a simple CLI client based on this codebase, or
-* [roughtime-server](https://github.com/Sturdy-Statistics/roughtime-server) for a full server based on this codebase.
+Version 0.4.0 added RFC v1 and [exponential backoff](#udp-retries).
+Version 0.4.1 added ten [UDP presets](#preset-key-sources) and retired the
+[Cloudflare draft preset](#cloudflare-preset). For Ed25519, add the
+published dependency to `deps.edn`.
 
 [![Clojars Project](https://img.shields.io/clojars/v/com.sturdystats/roughtime-protocol.svg)](https://clojars.org/com.sturdystats/roughtime-protocol)
 
 ```clojure
-{:deps {com.sturdystats/roughtime-protocol {:mvn/version "VERSION"}}}
+{:deps {com.sturdystats/roughtime-protocol {:mvn/version "0.4.1"}}}
 ```
+
+**Version 0.4.1 supports Ed25519 only.** To try experimental P-384 from a
+sibling project, point its `deps.edn` at this checkout.
+
+```clojure
+{:deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}}
+```
+
+Run `clojure -X:test` here for the offline protocol suite. The companion
+[CLI client](https://github.com/Sturdy-Statistics/roughtime-client#rfc-v1-and-typed-drafts)
+shows how to check the selected version. With the
+[UDP server](https://github.com/Sturdy-Statistics/roughtime-server) alongside
+the client, run `clojure -X:test:loopback` from the client checkout for
+signed IPv4 and IPv6 exchanges.
 
 ## Protocol support
 
@@ -93,15 +97,14 @@ All 52 bytes contribute to the server selector (`SRV`).
    :public-key (System/getenv "P384_KEY")}))
 ```
 
-The request must offer only `0x80000384`. A successful result reports
+This client offers only `0x80000384` for P-384. A successful result reports
 `:response-version 2147484548`. The client rejects mismatched key types
 before transmission and rejects fallback between signing schemes.
 
 Pass the original request and response packets to `client/response->exchange`,
 then call `client/validate-response` before using `client/process-time`.
-The [offline tests](test/roughtime_protocol/p384_test.clj) replay the
-[published examples](test-resources/p384/vectors.edn), including a batch of 64.
-Run them with `clojure -M:test -n roughtime-protocol.p384-test`.
+Run the [offline tests](test/roughtime_protocol/p384_test.clj) with
+`clojure -M:test -n roughtime-protocol.p384-test`.
 
 ### Experimental P-384 server
 
@@ -133,9 +136,10 @@ pair when renewing the online key. Each delegation has a whole-second
 signing window. Keep the certificate map private because it contains
 the online signing key.
 
-The P-384 server accepts a request only when its offer includes
-`0x80000384`. Its signed `VERS` contains just that version. Both signatures
-use [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979.html) ECDSA with
+The P-384 server accepts an otherwise valid offer that includes
+`0x80000384`, even when a peer also offers other versions. It never falls
+back to another version. Its signed `VERS` contains only `0x80000384`.
+Both signatures use [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979.html) ECDSA with
 SHA-384 and the [proposal's low-S encoding](https://github.com/int08h/roughenough/blob/aa28f53a3ce0df7f975a1d612d991ea480a35abd/doc/P384-SPEC-DELTA.md#53-low-s-rule).
 One signature covers the batch. Framed replies are 500 bytes for a
 singleton and 756 bytes for a batch of 256.
@@ -147,7 +151,8 @@ optional Roughenough test uses this API with disposable keys on loopback.
 ### Negotiation and signatures
 
 The low-level request builder defaults to the typed draft. To request RFC v1
-alone, pass `:ver [1]`. To offer both typed formats, pass `:ver [1 0x8000000c]`.
+alone, pass `:ver [1]`. To offer both typed Ed25519 formats, pass
+`:ver [1 0x8000000c]`. For P-384, pass `:ver [0x80000384]` alone.
 
 Both request builders check the offer before encoding it. Use `:ver [0]`
 alone for Google. IETF offers must contain positive 32-bit unsigned integers
@@ -155,11 +160,11 @@ and include at least one enabled version. Unknown IDs are preserved.
 Drafts 01–04 require a 64-byte nonce, so offer them separately from versions
 that require 32 bytes.
 
-[RFC v1](https://www.rfc-editor.org/rfc/rfc10049.html#section-5.1.1) and
-typed drafts require 1–32 distinct IDs in increasing numeric order. Drafts
-10 and 11 require unique IDs in any order. The Ed25519 server prefers v1, then
-the latest enabled draft in the offer. A draft-only peer can select the
-draft. With no shared version the server retains the typed draft fallback.
+The typed drafts, [RFC v1](https://www.rfc-editor.org/rfc/rfc10049.html#section-5.1.1)
+and P-384 require 1–32 distinct IDs in increasing numeric order. Drafts
+10 and 11 require unique IDs in any order. The Ed25519 server prefers v1,
+then the latest enabled draft in the offer. With no shared version it falls
+back to the typed draft.
 
 The typed Ed25519 formats sign the selected `VER` and the sorted list of supported
 versions, `VERS`. RFC replies omit the reserved value zero. Draft replies
@@ -173,10 +178,16 @@ uses `Roughtime`. Each context ends in a NUL byte. The server issues separate
 certificates and signs each version's batch separately. Verification uses
 only the selected context.
 
+For either signing scheme, a key of the wrong type raises `ExceptionInfo`
+when signing or issuing a certificate. With a mismatched verification key,
+`sig/verify-dele?` and `sig/verify-srep?` return `false`, and
+`cert/verify-cert?` returns `nil`.
+
 ### Server identity
 
-`server/mint-new-certificate-map` caches the long-term public key's 32-byte
-`SRV` value under `:srv`. Renewing the online key keeps that identity.
+Both `server/mint-new-certificate-map` and `server/mint-p384-certificate-map`
+cache the long-term public key's 32-byte `SRV` value under `:srv`. Renewing
+the online key keeps that identity.
 For [draft 10](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-10#section-6.2)
 and later supported formats, this single-identity server accepts requests
 that omit `SRV` or match that value. A malformed or unmatched `SRV` counts
@@ -252,17 +263,22 @@ checks the framing and required fields for the response version before
 verifying the signatures and Merkle proof. Unknown extensions remain available as bytes.
 Verification uses the original request and signed bytes, including extensions.
 
-For typed replies (`1` and `0x8000000c`), the client compares the request's `VER`
-with the server's signed `SREP.VERS`. If the lists overlap, the client
-requires the server to select a shared version. If they have no overlap,
-the client accepts a [fallback](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.1.1)
-only when it supports the returned version and all other checks pass.
-Earlier response formats have no signed list to compare.
+Typed replies carry the selected version in `SREP.VER` and the server's
+supported versions in `SREP.VERS`. The signed list must include the selected
+version. Earlier response formats have no signed list to compare.
+
+- **Ed25519** (`1` and `0x8000000c`). If the request's `VER` and the server's
+  `SREP.VERS` overlap, the server must select a shared version. If the lists
+  are disjoint, the client accepts a [fallback](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-15#section-5.1.1)
+  only when it supports the returned version and all other checks pass.
+- **P-384** (`0x80000384`). The configured version, the single version in
+  the request and the signed reply version must all match. The client
+  requires an explicit P-384 key type and rejects fallback in either direction.
 
 `client/process-time` returns the selected wire number as `:response-version`
 (`0` for Google). This reflects the reply even if the server used a fallback.
 
-The implementation has been tested against external test vectors for the following versions:
+### External test vectors
 
 - **Version 0 (Google)** — Cloudflare test vectors
 - **Version 8** — Cloudflare test vectors
@@ -271,8 +287,12 @@ The implementation has been tested against external test vectors for the followi
 - **RFC v1** — [reported erratum 9238](test-resources/rfc10049/erratum-9238.edn).
   The [offline tests](test/roughtime_protocol/rfc10049_test.clj) also verify
   that the published Appendix B examples fail under the RFC contexts.
+- **Experimental P-384** — [Roughenough revision 1 vectors](test-resources/p384/vectors.edn).
+  The [offline tests](test/roughtime_protocol/p384_test.clj) verify a singleton
+  and the reply at index 2 in a batch of 64. They also check public key
+  encodings, selectors, signatures and malformed inputs.
 
-Tests for versions **0**, **8**, and **11** include **batched (Merkle tree) responses**.
+The Google, draft 08 and draft 11 vectors also include batched replies.
 
 ### Preset key sources
 
@@ -491,13 +511,23 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
 ### Make a request
 
 `client/make-request` sends a UDP request using a server map with
-`:addresses`, `:version-no` and a Base64-encoded `:public-key`. The key type
-defaults to Ed25519. [P-384](#experimental-p-384-client) requires an explicit pin.
-To build the same packet locally, call `(client/build-request-packet server nil)`.
-Passing `nil` generates a fresh nonce. Both functions check the server key
-when building the packet. To check the key and version together, call
-`(client/parse-request-key server)`.
-An invalid key raises `ExceptionInfo` with `:field :public-key`.
+`:addresses`, `:version-no` and a Base64-encoded `:public-key`. When supplied,
+`:public-key-type` must be a string.
+
+| Signing scheme | `:public-key-type` | Key bytes before Base64 encoding |
+| --- | --- | --- |
+| Ed25519 | `"ed25519"` (default when omitted) | 32 |
+| [P-384](#experimental-p-384-client) | `"ecdsa-p384"` (required with `:version-no 0x80000384`) | 52, including three zero padding bytes |
+
+To build a packet locally with a fresh nonce, call
+`(client/build-request-packet server nil)`. Both entry points use
+`(client/parse-request-key server)` to check the version and key. You can
+also call this helper directly offline. It throws `ExceptionInfo` on the
+first failed check. Inspect `:field` in `ex-data` to identify the problem.
+
+1. `:version-no` for a missing, unknown or disabled version.
+2. `:public-key-type` for a key type that does not match the version.
+3. `:public-key` for a missing or invalid Base64 key or wire encoding.
 
 The optional `:msg-size` in the server map sets the padded message length.
 Omitting it gives a 1,024-byte message. Google sends those 1,024 bytes
@@ -506,15 +536,20 @@ directly. IETF adds a 12-byte header for a 1,036-byte packet. Set
 
 The lower-level `request/make-request` returns packet bytes and uses the
 same size default. Its `:ver` option takes a sequence of wire versions and
-defaults to `config/default-request-versions` (`[0x8000000c]`). An optional
-`:public-key` here takes raw key bytes and adds `SRV` when supported.
+defaults to `config/default-request-versions` (`[0x8000000c]`). Both
+`request/make-request` and `request/make-request-msg` take an optional
+`:public-key` as a raw byte array. For versions that support `SRV`, they
+check the width in the table above and hash the full array, including
+any padding. Omit the key to send an unaddressed request. Earlier
+versions ignore this option.
 
 ```clj
 (require '[roughtime-protocol.request :as request])
 
 (request/make-request {:ver [0]})                          ; Google, 1024 bytes
 (request/make-request {:ver [1]})                          ; RFC v1, 1036 bytes
-(request/make-request {:ver [1 0x8000000c]})               ; both typed formats
+(request/make-request {:ver [1 0x8000000c]})               ; both typed Ed25519 formats
+(request/make-request {:ver [0x80000384]})                 ; experimental P-384, 1036 bytes
 (request/make-request {:ver [0x8000000c]})                 ; 1036 bytes
 (request/make-request {:ver [0x8000000c] :msg-size 1012})  ; 1024 bytes
 ```
@@ -527,7 +562,10 @@ drafts, RFC v1 and experimental P-384.
 
 Both entry points return the same result map. Pass the full request
 bytes and the map from `server/mint-new-certificate-map` for Ed25519 or
-`server/mint-p384-certificate-map` for P-384.
+`server/mint-p384-certificate-map` for P-384. The certificate map selects
+the server identity. When parsing a request directly, `request/parse-request`
+defaults to Ed25519. Use `(request/parse-request packet {:algorithm :ecdsa-p384})`
+to parse it as a P-384 server.
 
 ```clj
 ;; A single request, including drafts 01 and 02
@@ -632,10 +670,11 @@ The library uses natural order for all wire versions, as clarified in
 See [the ordering notes](tree-notes.md) for the history of the correction.
 
 Google uses the full SHA-512 digest. [Draft 02](https://datatracker.ietf.org/doc/html/draft-ietf-ntp-roughtime-02#section-6.3)
-uses SHA-512/256 for leaves and internal nodes. The other enabled drafts and RFC v1 take
-the first 32 bytes of SHA-512. The typed formats hash the complete request
-packet, including the header. Earlier formats hash the nonce. Use `compat/merkle-opts` to select the digest,
-node size and ordering together.
+uses SHA-512/256 for leaves and internal nodes. The other enabled drafts,
+RFC v1 and P-384 take the first 32 bytes of SHA-512. The typed formats hash
+the complete request packet, including the header. Earlier formats hash
+the nonce. Use `compat/merkle-opts` to select the digest, node size and
+ordering together.
 
 ### Variable Naming Convention
 
