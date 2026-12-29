@@ -7,7 +7,7 @@
 
 (defn srv-value
   "Compute SRV = SHA512(0xff || public_key)[0:32],
-   where public_key is the 32-byte Ed25519 long-term key."
+   using the full wire encoding of the long-term key, including any padding."
   ^bytes [^bytes longterm-pubkey]
   (let [prefix (unchecked-byte 0xff)]
     (sha512-bytes 32 prefix longterm-pubkey)))

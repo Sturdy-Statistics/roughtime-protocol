@@ -7,6 +7,8 @@
 (set! *warn-on-reflection* true)
 
 (def ed25519 {:algorithm :ed25519 :public-key-size 32 :signature-size 64})
+(def p384-version 0x80000384)
+(def p384 {:algorithm :ecdsa-p384 :public-key-size 52 :signature-size 96})
 
 ;; The layout describes the location of VER and NONC in the reply. The
 ;; delegation depends on the timestamp encoding and signing context.
@@ -20,10 +22,13 @@
         unix (assoc short-nonce :timestamp :unix-seconds :padding "ZZZZ")
         addressed (assoc unix :srv? true :offers :distinct :minimum-radius 3)
         typed (assoc addressed :layout :typed :offers :sorted :minimum-radius 1
-                     :leaf :packet :contexts :draft)]
+                     :leaf :packet :contexts :draft)
+        rfc (assoc typed :contexts :rfc :reserved-zero? true)]
     {0 (assoc early :layout :google :timestamp :unix-micros :padding :google
               :merkle (assoc merkle :hash-size 64))
-     1 (assoc typed :contexts :rfc :reserved-zero? true)
+     1 rfc
+     ;; Known for verification only. Keep the server's enabled list unchanged.
+     p384-version (assoc rfc :scheme p384 :contexts :p384)
      0x80000001 early
      0x80000002 (assoc-in early [:merkle :digest] :sha-512-256)
      0x80000003 outer
@@ -60,7 +65,8 @@
       padding)))
 
 (defn signature-contexts [version]
-  (get config/signature-contexts (:contexts (profile version))))
+  (or (get config/signature-contexts (:contexts (profile version)))
+      (throw (ex-info "No signature contexts for this version" {:version version}))))
 
 (defn advertised-versions
   "RFC v1 reserves zero. Preserve the existing draft advertisement."
