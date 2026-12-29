@@ -22,12 +22,18 @@
             "uCfmrGsDiTLMBZdC13UrVpoirLyB734mYUAOoqSy9Vs="]
            ["GNPK" "roughtime.gnpk.zip:5319" 1
             "nfvS0Ds8q3bSIgwDmnNn+xPUj68K5W4upHuJIJ/QrSM="]
+           ["roughtime.se" "roughtime.se:2002" 0x8000000c
+            "S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI="]
+           ["roughtime.se-v1" "roughtime.se:5319" 1
+            (:public-key (config/ecosystem "roughtime.se"))]
            ["TXRyan-v1" "time.txryan.com:5319" 1
             (:public-key (config/ecosystem "TXRyan"))]
            ["SturdyStatistics-v1" "roughtime.sturdystatistics.com:5319" 1
             (:public-key (config/ecosystem "SturdyStatistics"))]
            ["teax" "time.teax.dev:2002" 0x8000000c
             "84pMADvKUcSOq5RNbVRjVrjiU16Dxo2XV2Qkm+4DRTg="]
+           ["teax-v1" "time.teax.dev:5319" 1
+            (:public-key (config/ecosystem "teax"))]
            ["Inutile-FR" "fr.ntp.inutile.pro:2002" 0x8000000c
             "caVakKYAW26s2mDSfY21nI1ctN/w3kPBL8oGRAqLxRg="]
            ["Inutile-ES" "es.ntp.inutile.pro:2002" 0x8000000c
@@ -35,7 +41,9 @@
            ["Inutile-UK" "uk.ntp.inutile.pro:2002" 0x8000000c
             "bUjS5xMA6FBRQzhriEs71uyQu0+JDf/TeZ0IFNTdJZ0="]
            ["Inutile-US" "us.ntp.inutile.pro:2002" 0x8000000c
-            "V7hnCRDc7iR2uv0VrmGu37Yn3ovdHjcDW8oiFGC7hh4="]]]
+            "V7hnCRDc7iR2uv0VrmGu37Yn3ovdHjcDW8oiFGC7hh4="]
+           ["Inutile-US-v1" "us.ntp.inutile.pro:5319" 1
+            (:public-key (config/ecosystem "Inutile-US"))]]]
     (testing alias
       (let [server (config/ecosystem alias)]
         (when (is (some? server))

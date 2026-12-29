@@ -57,8 +57,11 @@
   "Static UDP presets. :version-no selects the wire format. See the README
    for the operator sources to check before updating a public key."
   (let [int08h-key "AW5uAoTSTDfG5NfY1bTh08GUnOqlRb+HVhbJ3ODJvsE="
+        roughtime-se-key "S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI="
         txryan-key "iBVjxg/1j7y1+kQUTBYdTabxCppesU/07D4PMDJk2WA="
-        sturdy-key "NqIjwLopQn6yQChtE21Mb97dAbAPe5UOuTa0tOakgD8="]
+        sturdy-key "NqIjwLopQn6yQChtE21Mb97dAbAPe5UOuTa0tOakgD8="
+        teax-key "84pMADvKUcSOq5RNbVRjVrjiU16Dxo2XV2Qkm+4DRTg="
+        inutile-us-key "V7hnCRDc7iR2uv0VrmGu37Yn3ovdHjcDW8oiFGC7hh4="]
     {"Cloudflare-goog"
      (udp-preset "Cloudflare-Roughtime" "roughtime.cloudflare.com:2003"
                  "Google-Roughtime" 0 "0GD7c3yP8xEc4Zl2zeuN2SlLvDVVocjsPSL8/Rl/7zg=")
@@ -72,7 +75,10 @@
 
      "roughtime.se"
      (udp-preset "roughtime.se" "roughtime.se:2002"
-                 "IETF-Roughtime" 0x8000000c "S3AzfZJ5CjSdkJ21ZJGbxqdYP/SoE8fXKY0+aicsehI=")
+                 "IETF-Roughtime" 0x8000000c roughtime-se-key)
+     "roughtime.se-v1"
+     (udp-preset "roughtime.se" "roughtime.se:5319"
+                 "IETF-Roughtime" 1 roughtime-se-key)
 
      "TXRyan"
      (udp-preset "time.txryan.com" "time.txryan.com:2002"
@@ -106,7 +112,10 @@
 
      "teax"
      (udp-preset "time.teax.dev" "time.teax.dev:2002"
-                 "IETF-Roughtime" 0x8000000c "84pMADvKUcSOq5RNbVRjVrjiU16Dxo2XV2Qkm+4DRTg=")
+                 "IETF-Roughtime" 0x8000000c teax-key)
+     "teax-v1"
+     (udp-preset "time.teax.dev" "time.teax.dev:5319"
+                 "IETF-Roughtime" 1 teax-key)
      "Inutile-FR"
      (udp-preset "Inutile-Roughtime-FR" "fr.ntp.inutile.pro:2002"
                  "IETF-Roughtime" 0x8000000c "caVakKYAW26s2mDSfY21nI1ctN/w3kPBL8oGRAqLxRg=")
@@ -118,4 +127,7 @@
                  "IETF-Roughtime" 0x8000000c "bUjS5xMA6FBRQzhriEs71uyQu0+JDf/TeZ0IFNTdJZ0=")
      "Inutile-US"
      (udp-preset "Inutile-Roughtime-US" "us.ntp.inutile.pro:2002"
-                 "IETF-Roughtime" 0x8000000c "V7hnCRDc7iR2uv0VrmGu37Yn3ovdHjcDW8oiFGC7hh4=")}))
+                 "IETF-Roughtime" 0x8000000c inutile-us-key)
+     "Inutile-US-v1"
+     (udp-preset "Inutile-Roughtime-US" "us.ntp.inutile.pro:5319"
+                 "IETF-Roughtime" 1 inutile-us-key)}))

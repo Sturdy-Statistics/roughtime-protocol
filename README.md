@@ -201,21 +201,24 @@ to a UDP endpoint, a wire version and a pinned Ed25519 public key. For example,
 `(config/ecosystem "TimeNL")` selects RFC v1 on UDP 5319. Use `:version-no`
 for the wire version. Each preset requests a 1,024-byte message before framing.
 
+Presets ending in `-v1` select RFC v1 on UDP 5319. The matching unsuffixed
+presets use the same host and public key for the typed draft on UDP 2002.
+
 | Preset names | Public key source |
 | --- | --- |
 | `TimeNL` | [SIDN Labs](https://nts.time.nl/) |
 | `Alastyr` | [Alastyr](https://ntp.alastyr.com/roughtime.html) publishes separate keys for the two ports. Use the RFC v1 key for 5319. |
 | `GNPK` | [GNPK](https://gnpk.zip/ntp#roughtime) |
-| `teax` | [time.teax.dev](https://time.teax.dev/) |
+| `teax`, `teax-v1` | [time.teax.dev](https://time.teax.dev/) |
 | `Inutile-FR` | [TXT for fr.ntp.inutile.pro](https://dns.google/resolve?name=fr.ntp.inutile.pro&type=TXT) |
 | `Inutile-ES` | [TXT for es.ntp.inutile.pro](https://dns.google/resolve?name=es.ntp.inutile.pro&type=TXT) |
 | `Inutile-UK` | [TXT for uk.ntp.inutile.pro](https://dns.google/resolve?name=uk.ntp.inutile.pro&type=TXT) |
-| `Inutile-US` | [TXT for us.ntp.inutile.pro](https://dns.google/resolve?name=us.ntp.inutile.pro&type=TXT) |
+| `Inutile-US`, `Inutile-US-v1` | [TXT for us.ntp.inutile.pro](https://dns.google/resolve?name=us.ntp.inutile.pro&type=TXT) |
 | `SturdyStatistics`, `SturdyStatistics-goog`, `SturdyStatistics-v1` | [Sturdy Statistics](https://roughtime.sturdystatistics.com/) publishes the key used on both 2002 and 5319. |
 | `TXRyan`, `TXRyan-goog`, `TXRyan-v1` | [Tanner Ryan](https://time.txryan.com/) |
 | `Cloudflare-goog` | [Cloudflare](https://developers.cloudflare.com/time-services/roughtime/usage/) |
 | `int08h`, `int08h-goog` | [int08h](https://www.int08h.com/post/public-roughtime-server/) |
-| `roughtime.se` | [roughtime.se](https://roughtime.se/) |
+| `roughtime.se`, `roughtime.se-v1` | [roughtime.se](https://roughtime.se/) |
 
 On 2026-12-28 we compared the eight new keys and two reused keys in
 [Tanner Ryan's directory](https://github.com/tannerryan/roughtime/blob/a4f1de06713632630a9353a5c5712f618bdfa455/ecosystem.json)
