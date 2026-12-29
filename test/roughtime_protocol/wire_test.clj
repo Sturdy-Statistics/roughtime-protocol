@@ -153,6 +153,20 @@
     (catch clojure.lang.ExceptionInfo ex
       (or (:field (ex-data ex)) (ex-message ex)))))
 
+(deftest request-key-requires-enabled-version
+  (let [server (config/ecosystem "SturdyStatistics-v1")]
+    (doseq [v [0x80000005 0x80000007]]
+      (testing (u/long->hex v)
+        (let [peer (assoc server :version-no v)]
+          (when-let [ex (is (thrown? clojure.lang.ExceptionInfo (client/parse-request-key peer)))]
+            (is (= :version-no (:field (ex-data ex))))
+            (is (= v (:version-no (ex-data ex)))))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #":version-no"
+                                (client/parse-request-key (assoc peer :public-key "not base64!")))
+              "Check the version before decoding the key"))))
+    (is (some? (:key (client/parse-request-key (assoc server :version-no 0x80000006))))
+        "Draft 06 remains enabled")))
+
 (deftest invalid-server-keys
   (let [reply (respond (request/make-request {:ver [0]}))]
     (doseq [pin [nil 42 "not base64!" "AA==" (u/bytes->b64 (byte-array 32))]]

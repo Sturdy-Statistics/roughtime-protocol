@@ -37,8 +37,11 @@
                          {:field :public-key} ex)))))))
 
 (defn parse-request-key
-  "Validate the declared key type against the requested version before UDP."
+  "Check that the requested version is enabled, then validate and decode its key."
   [{:keys [public-key public-key-type version-no] :or {public-key-type "ed25519"}}]
+  (when-not (compat/client-version? version-no)
+    (throw (ex-info "Unsupported :version-no"
+                    {:field :version-no :version-no version-no})))
   (let [expected (name (get-in (compat/profile version-no) [:scheme :algorithm]))]
     (when-not (= public-key-type expected)
       (throw (ex-info (str "Version " (util/long->hex version-no) " requires an " expected " public key")
