@@ -45,15 +45,18 @@
 
 ;; Preserve the historical :version labels, even on Google presets that
 ;; inherited an IETF label. Only :version-no determines the request.
-(defn- udp-preset [name address version version-no public-key]
-  {:name name
-   :addresses [{:protocol "udp" :address address}]
-   :version version
-   :version-no version-no
-   :supported-versions nil
-   :msg-size 1024
-   :public-key-type "ed25519"
-   :public-key public-key})
+(defn- udp-preset
+  ([name address version version-no public-key]
+   (udp-preset name address version version-no "ed25519" public-key))
+  ([name address version version-no key-type public-key]
+   {:name name
+    :addresses [{:protocol "udp" :address address}]
+    :version version
+    :version-no version-no
+    :supported-versions nil
+    :msg-size 1024
+    :public-key-type key-type
+    :public-key public-key}))
 
 (def ecosystem
   "Static UDP presets. :version-no selects the wire format. See the README
@@ -101,6 +104,10 @@
      "SturdyStatistics-v1"
      (udp-preset "Sturdy-Statistics" "roughtime.sturdystatistics.com:5319"
                  "IETF-Roughtime" 1 sturdy-key)
+     "SturdyStatistics-p384"
+     (udp-preset "Sturdy-Statistics-P384" "roughtime384.sturdystatistics.com:5319"
+                 "Experimental-P384" 0x80000384 "ecdsa-p384"
+                 "AwDMEfiYSfJWejbQ27ZWeVdT5sN2v1kxQVenmoduHCs2svKxbrcuJv4tpk62yKATRAAAAA==")
 
      "TimeNL"
      (udp-preset "TimeNL-Roughtime" "rough.time.nl:5319"

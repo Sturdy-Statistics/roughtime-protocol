@@ -2,7 +2,9 @@
   (:require [clojure.test :refer [deftest is testing]]
             [roughtime-protocol.client :as client]
             [roughtime-protocol.config :as config]
-            [roughtime-protocol.request :as request]))
+            [roughtime-protocol.request :as request]
+            [roughtime-protocol.srv :as srv]
+            [roughtime-protocol.util :as u]))
 
 (deftest cloudflare-google-only
   (is (not (contains? config/ecosystem "Cloudflare")))
@@ -12,6 +14,21 @@
     (is (= "0GD7c3yP8xEc4Zl2zeuN2SlLvDVVocjsPSL8/Rl/7zg=" (:public-key server)))
     (is (= [{:protocol "udp" :address "roughtime.cloudflare.com:2003"}]
            (:addresses server)))))
+
+(deftest sturdy-statistics-p384
+  (let [server (config/ecosystem "SturdyStatistics-p384")
+        pin "AwDMEfiYSfJWejbQ27ZWeVdT5sN2v1kxQVenmoduHCs2svKxbrcuJv4tpk62yKATRAAAAA=="]
+    (when (is (some? server))
+      (is (= [{:protocol "udp" :address "roughtime384.sturdystatistics.com:5319"}]
+             (:addresses server)))
+      (is (= "ecdsa-p384" (:public-key-type server)))
+      (is (= pin (:public-key server)))
+      (is (= 0x80000384 (:version-no server)))
+      (let [packet (client/build-request-packet server nil)
+            parsed (request/parse-request packet {:algorithm :ecdsa-p384})]
+        (is (= 1036 (alength packet)))
+        (is (= [0x80000384] (:client-vers parsed)))
+        (is (u/bytes= (srv/srv-value (u/b64->bytes pin)) (get-in parsed [:message "SRV"])))))))
 
 (deftest verified-udp-presets
   ;; Check each reviewed pin against its own endpoint, including each region.

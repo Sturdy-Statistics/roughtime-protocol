@@ -70,13 +70,21 @@ Drafts 05 and 07 are disabled.
 
 The UDP client can query servers implementing
 [Roughenough's P-384 experiment](https://github.com/int08h/roughenough/blob/aa28f53a3ce0df7f975a1d612d991ea480a35abd/doc/P384-SPEC-DELTA.md).
-Supply the server's trusted Base64 public key in `P384_KEY`. Its wire encoding
-is a 49-byte compressed point followed by three zero bytes. All 52 bytes
-contribute to the server selector (`SRV`).
+The `SturdyStatistics-p384` preset pins the dedicated server at
+`roughtime384.sturdystatistics.com:5319`. Select it explicitly to try P-384.
 
 ```clojure
-(require '[roughtime-protocol.client :as client])
+(require '[roughtime-protocol.client :as client]
+         '[roughtime-protocol.config :as config])
 
+(client/process-time (client/make-request (config/ecosystem "SturdyStatistics-p384")))
+```
+
+For another server, supply its trusted Base64 public key in `P384_KEY`.
+Its wire encoding is a 49-byte compressed point followed by three zero bytes.
+All 52 bytes contribute to the server selector (`SRV`).
+
+```clojure
 (client/process-time
  (client/make-request
   {:addresses [{:protocol "udp" :address "127.0.0.1:5319"}]
@@ -269,7 +277,7 @@ Tests for versions **0**, **8**, and **11** include **batched (Merkle tree) resp
 ### Preset key sources
 
 [`config/ecosystem`](src/roughtime_protocol/config.clj) maps each preset name
-to a UDP endpoint, a wire version and a pinned Ed25519 public key. For example,
+to a UDP endpoint, a wire version, a key type and a pinned public key. For example,
 `(config/ecosystem "TimeNL")` selects RFC v1 on UDP 5319. Use `:version-no`
 for the wire version. Each preset requests a 1,024-byte message before framing.
 
@@ -287,6 +295,7 @@ presets use the same host and public key for the typed draft on UDP 2002.
 | `Inutile-UK` | [TXT for uk.ntp.inutile.pro](https://dns.google/resolve?name=uk.ntp.inutile.pro&type=TXT) |
 | `Inutile-US`, `Inutile-US-v1` | [TXT for us.ntp.inutile.pro](https://dns.google/resolve?name=us.ntp.inutile.pro&type=TXT) |
 | `SturdyStatistics`, `SturdyStatistics-goog`, `SturdyStatistics-v1` | [Sturdy Statistics](https://roughtime.sturdystatistics.com/) publishes the key used on both 2002 and 5319. |
+| `SturdyStatistics-p384` | Sturdy Statistics supplied a separate [experimental P-384](#experimental-p-384-client) key at provisioning. Both the Clojure and Roughenough clients verified it on `roughtime384.sturdystatistics.com:5319`. |
 | `TXRyan`, `TXRyan-goog`, `TXRyan-v1` | [Tanner Ryan](https://time.txryan.com/) |
 | `Cloudflare-goog` | [Cloudflare](https://developers.cloudflare.com/time-services/roughtime/usage/) |
 | `int08h`, `int08h-goog` | [int08h](https://www.int08h.com/post/public-roughtime-server/) |
@@ -298,9 +307,10 @@ with the operator publications. For Inutile, each region has its own
 DNSSEC-validated TXT record. We verified the Sturdy Statistics key on
 UDP 5319 directly, since the directory lists only port 2002 for that server.
 
-Pin updates are manual. Before changing a pin, compare all 32 bytes with
-the operator's publication and verify a signed reply on the intended port
-with the requested version. The client fetches no pins at runtime.
+Pin updates are manual. Before changing a pin, compare the complete key
+(32 bytes for Ed25519, 52 for P-384) with the operator's publication and
+verify a signed reply on the intended port with the requested version.
+The client fetches no pins at runtime.
 
 ### Cloudflare preset
 
