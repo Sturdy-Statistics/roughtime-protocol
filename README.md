@@ -8,7 +8,7 @@ wire formats.
   https://roughtime.googlesource.com/roughtime/+/HEAD/PROTOCOL.md
 - selected IETF drafts through [draft 19](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-19.html)
 - [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049.html) version 1 (Ed25519)
-- [experimental P-384](#experimental-p-384-client) for explicit client requests only
+- [experimental P-384](#experimental-p-384-client) for explicit requests and a [separate server identity](#experimental-p-384-server)
 
 The published 0.3.0 release predates RFC v1 and [exponential backoff](#udp-retries).
 This library supports UDP only. A timeout never triggers a TCP connection.
@@ -43,6 +43,7 @@ The companion applications use this library for packet handling and verification
 | Untyped drafts 12–13 | **Unsupported** |
 | Typed drafts 14–19 (`0x8000000c`) | Single requests and batches |
 | RFC 10049 v1 (`0x00000001`) | Single requests and batches |
+| Experimental P-384 (`0x80000384`) | Single requests and batches with a P-384 identity |
 
 Drafts 12–19 all use the same wire ID, `0x8000000c`. [Draft 13](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-13.html#section-5.1)
 omits `TYPE`. [Draft 14](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-14.html#section-5.1)
@@ -87,13 +88,53 @@ contribute to the server selector (`SRV`).
 The request must offer only `0x80000384`. A successful result reports
 `:response-version 2147484548`. The client rejects mismatched key types
 before transmission and rejects fallback between signing schemes.
-The library's server and signing functions still use Ed25519 only.
 
 Pass the original request and response packets to `client/response->exchange`,
 then call `client/validate-response` before using `client/process-time`.
 The [offline tests](test/roughtime_protocol/p384_test.clj) replay the
 [published examples](test-resources/p384/vectors.edn), including a batch of 64.
 Run them with `clojure -M:test -n roughtime-protocol.p384-test`.
+
+### Experimental P-384 server
+
+Use a separate identity for P-384. The following in-memory example
+generates disposable keys, builds a request and verifies the signed reply.
+
+```clojure
+(require '[roughtime-protocol.client :as client]
+         '[roughtime-protocol.p384 :as p384]
+         '[roughtime-protocol.server :as server]
+         '[roughtime-protocol.util :as u])
+
+(let [lt (p384/gen-key-pair)
+      certs (server/mint-p384-certificate-map lt {:expires-in-seconds 3600})
+      peer {:version-no 0x80000384
+            :public-key-type "ecdsa-p384"
+            :public-key (u/bytes->b64 (p384/encode-public-key (.getPublic lt)))}
+      packet (client/build-request-packet peer nil)
+      result (server/respond {:cert-map certs :request-bytes packet})]
+  (client/validate-response
+   (client/response->exchange {:server-map peer :request-bytes packet
+                               :response-bytes {:bytes (first (:replies result))}})))
+;; => :ok
+```
+
+`mint-p384-certificate-map` takes a Bouncy Castle P-384 key pair and
+verifies the delegation against its public key. Reuse the long-term key
+pair when renewing the online key. Each delegation has a whole-second
+signing window. Keep the certificate map private because it contains
+the online signing key.
+
+The P-384 server accepts a request only when its offer includes
+`0x80000384`. Its signed `VERS` contains just that version. Both signatures
+use [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979.html) ECDSA with
+SHA-384 and the [proposal's low-S encoding](https://github.com/int08h/roughenough/blob/aa28f53a3ce0df7f975a1d612d991ea480a35abd/doc/P384-SPEC-DELTA.md#53-low-s-rule).
+One signature covers the batch. Framed replies are 500 bytes for a
+singleton and 756 bytes for a batch of 256.
+
+Run `clojure -M:test -n roughtime-protocol.p384-server-test` for the
+offline signing, certificate and batch checks. The companion server's
+optional Roughenough test uses this API with disposable keys on loopback.
 
 ### Negotiation and signatures
 
@@ -108,11 +149,11 @@ that require 32 bytes.
 
 [RFC v1](https://www.rfc-editor.org/rfc/rfc10049.html#section-5.1.1) and
 typed drafts require 1–32 distinct IDs in increasing numeric order. Drafts
-10 and 11 require unique IDs in any order. The server prefers v1, then
+10 and 11 require unique IDs in any order. The Ed25519 server prefers v1, then
 the latest enabled draft in the offer. A draft-only peer can select the
 draft. With no shared version the server retains the typed draft fallback.
 
-Both typed formats sign the selected `VER` and the sorted list of supported
+The typed Ed25519 formats sign the selected `VER` and the sorted list of supported
 versions, `VERS`. RFC replies omit the reserved value zero. Draft replies
 retain the internal Google ID for compatibility. Draft 01 is `0x80000001`.
 
@@ -305,7 +346,7 @@ The following example demonstrates a full end-to-end exchange:
 - generating a response (done by server)
 - parsing and validating the response (done by client)
 
-The example iterates across all supported protocol versions.
+The example iterates across all supported Ed25519 versions.
 
 ```clj
 (ns example
@@ -474,8 +515,9 @@ drafts, RFC v1 and experimental P-384.
 
 ### Respond to requests
 
-Both entry points now return the same result map. Pass the full request
-bytes and the map from `server/mint-new-certificate-map`.
+Both entry points return the same result map. Pass the full request
+bytes and the map from `server/mint-new-certificate-map` for Ed25519 or
+`server/mint-p384-certificate-map` for P-384.
 
 ```clj
 ;; A single request, including drafts 01 and 02

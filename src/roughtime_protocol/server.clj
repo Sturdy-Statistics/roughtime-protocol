@@ -73,11 +73,15 @@
      :srv (srv/srv-value raw)
      version certificate}))
 
-(defn- selected-request [packet cert-map opts]
+(defn- request-options [cert-map opts]
+  ;; The identity stays fixed even when a delegation is missing.
+  (assoc opts :algorithm (get cert-map :algorithm :ed25519) :srv (:srv cert-map)))
+
+(defn- selected-request [packet opts]
   (when (bytes? packet)
     (when-let [req (try (rq/parse-request packet opts)
                         (catch clojure.lang.ExceptionInfo _ nil))]
-      (when (srv/selected? (:srv cert-map) req)
+      (when (srv/selected? (:srv opts) req)
         req))))
 
 (defn- sign-group [version requests cert-map]
@@ -120,7 +124,7 @@
    Return one slot in :replies and request counts :rejected and :response-failed.
    Options :min-size-bytes, :max-size-bytes and :on-error match batch-respond."
   [{:keys [request-bytes cert-map on-error] :as opts}]
-  (if-let [req (selected-request request-bytes cert-map opts)]
+  (if-let [req (selected-request request-bytes (request-options cert-map opts))]
     (if-let [replies (version-replies (:version req) [req] cert-map on-error)]
       {:replies replies :rejected 0 :response-failed 0}
       {:replies [nil] :rejected 0 :response-failed 1})
@@ -135,21 +139,24 @@
    :min-size-bytes and :max-size-bytes bound the message as in parse-request.
    Optional :on-error receives [version exception] once per failed group."
   [packets cert-map & {:keys [on-error] :as opts}]
-  (letfn [(select-request [pos packet]
-            (when-let [req (selected-request packet cert-map opts)]
-              (when-not (= :signed-nonce (:layout (compat/profile (:version req))))
-                (assoc req :pos pos))))
-          (respond-group [result version requests]
-            (if-let [replies (version-replies version requests cert-map on-error)]
-              ;; The proof index is local to the group. Only the output slot
-              ;; uses the position in the original batch.
-              (assoc result :replies
-                     (reduce-kv (fn [out i reply] (assoc out (:pos (requests i)) reply))
-                                (:replies result) replies))
-              (update result :response-failed + (count requests))))]
-    (let [groups (group-by :version (keep-indexed select-request packets))
-          eligible (reduce + 0 (map count (vals groups)))
-          n (count packets)]
-      (reduce-kv respond-group
-                 {:replies (vec (repeat n nil)) :rejected (- n eligible) :response-failed 0}
-                 groups))))
+  (let [options (request-options cert-map opts)
+        select-request
+        (fn [pos packet]
+          (when-let [req (selected-request packet options)]
+            (when-not (= :signed-nonce (:layout (compat/profile (:version req))))
+              (assoc req :pos pos))))
+        respond-group
+        (fn [result version requests]
+          (if-let [replies (version-replies version requests cert-map on-error)]
+            ;; The proof index is local to the group. Only the output slot
+            ;; uses the position in the original batch.
+            (assoc result :replies
+                   (reduce-kv (fn [out i reply] (assoc out (:pos (requests i)) reply))
+                              (:replies result) replies))
+            (update result :response-failed + (count requests))))
+        groups (group-by :version (keep-indexed select-request packets))
+        eligible (reduce + 0 (map count (vals groups)))
+        n (count packets)]
+    (reduce-kv respond-group
+               {:replies (vec (repeat n nil)) :rejected (- n eligible) :response-failed 0}
+               groups)))

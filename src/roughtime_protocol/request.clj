@@ -25,10 +25,12 @@
 
 (defn parse-request
   "Validate a request of at least 1024 bytes on the wire. The inclusive
-  :min-size-bytes and :max-size-bytes bounds apply to the message alone."
+  :min-size-bytes and :max-size-bytes bounds apply to the message alone.
+  :algorithm selects the server identity (default :ed25519)."
   [^bytes request-bytes ;; packet or message (Google & IETF v0)
-   & [{:keys [min-size-bytes max-size-bytes]
-       :or {min-size-bytes config/min-msg-size
+   & [{:keys [min-size-bytes max-size-bytes algorithm]
+       :or {algorithm :ed25519
+            min-size-bytes config/min-msg-size
             max-size-bytes config/max-msg-size}}]]
   (let [{:keys [message-len message] :as decoded} (packet/decode-packet request-bytes)]
     (when (< message-len min-size-bytes)
@@ -39,7 +41,7 @@
                       {:size message-len :max-size max-size-bytes})))
 
     (validate-framing! decoded)
-    (let [{:keys [client-vers chosen-ver]} (compat/validate-and-return-vers (get message "VER"))
+    (let [{:keys [client-vers chosen-ver]} (compat/validate-and-return-vers (get message "VER") algorithm)
           nonce (get message "NONC")]
       (compat/validate-nonce chosen-ver nonce)
       (compat/validate-type chosen-ver (get message "TYPE"))

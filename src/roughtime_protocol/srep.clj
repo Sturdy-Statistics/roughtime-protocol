@@ -1,7 +1,6 @@
 (ns roughtime-protocol.srep
   (:require
    [roughtime-protocol.compat :as compat]
-   [roughtime-protocol.config :as config]
    [roughtime-protocol.util   :refer [now-micros]]
    [roughtime-protocol.time   :as time]
    [roughtime-protocol.tlv    :as tlv]
@@ -117,11 +116,8 @@
   ^bytes
   [^bytes root {:keys [version midp validity-micros ^bytes nonce] :as opts}]
 
-  (when-not (contains? config/supported-versions-set (have some? version))
-    (throw (ex-info "VER must be included in VERS"
-                    {:VER version :VERS config/supported-versions})))
-
-  (let [us (if (some? midp) (time/unix->micros version midp) (now-micros))
+  (let [versions (compat/advertised-versions (have some? version))
+        us (if (some? midp) (time/unix->micros version midp) (now-micros))
         ;; Use the same clock sample as MIDP, even after a long Merkle build.
         _ (when-some [[start end] validity-micros]
             (when-not (and (<= start us) (< us end))
@@ -132,6 +128,8 @@
               :midp-bytes (time/timestamp-bytes (time/micros->timestamp version us))
               :root (have bytes? root)}]
 
+    (when-not (some #{version} versions)
+      (throw (ex-info "VER must be included in VERS" {:VER version :VERS versions})))
     (case (:layout (compat/profile version))
       :google (build-google-response args)
       :signed-nonce (build-ietf-pre-v3-response (assoc args :nonce (have bytes? nonce)))
@@ -139,4 +137,4 @@
       :typed (build-current-ietf-response
               (assoc args
                      :ver-bytes (e/long->uint32-le version)
-                     :vers-bytes (e/u32-list->bytes (compat/advertised-versions version)))))))
+                     :vers-bytes (e/u32-list->bytes versions))))))

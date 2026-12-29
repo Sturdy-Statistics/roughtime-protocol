@@ -1,8 +1,12 @@
 (ns roughtime-protocol.p384-server-test
   (:require [clojure.test :refer [deftest is testing]]
             [roughtime-protocol.cert :as cert]
+            [roughtime-protocol.client :as client]
             [roughtime-protocol.compat :as compat]
+            [roughtime-protocol.endian :as e]
             [roughtime-protocol.p384 :as p384]
+            [roughtime-protocol.packet :as packet]
+            [roughtime-protocol.request :as request]
             [roughtime-protocol.server :as server]
             [roughtime-protocol.sig :as sig]
             [roughtime-protocol.sign :as ed]
@@ -86,3 +90,64 @@
     (is (thrown? clojure.lang.ExceptionInfo
                  (server/mint-p384-certificate-map
                   (KeyPair. pub (.getPrivate (p384/gen-key-pair))))))))
+
+(defn- verify-reply [raw packet reply]
+  (let [exchange (client/response->exchange
+                  {:request-bytes packet :response-bytes {:bytes reply}
+                   :server-map {:version-no version :public-key-type "ecdsa-p384"
+                                :public-key (u/bytes->b64 raw)}})]
+    (and (= [version] (get-in exchange [:parsed "SREP" "VERS"]))
+         (= :ok (client/validate-response exchange)))))
+
+(deftest select-only-the-configured-identity
+  (let [lt (p384/gen-key-pair)
+        raw (p384/encode-public-key (.getPublic lt))
+        certs (server/mint-p384-certificate-map lt)
+        packet (request/make-request {:ver [version] :public-key raw})
+        respond #(server/respond {:request-bytes packet :cert-map %})
+        message (:message (packet/decode-packet packet))
+        offer #(packet/encode-packet (tlv/encode-rt-message
+                                      (assoc message "VER" (e/u32-list->bytes %))))]
+    (is (= [version] (compat/advertised-versions version)))
+    (let [{:keys [replies rejected response-failed]} (respond certs)]
+      (is (= [0 0] [rejected response-failed]))
+      (when (is (= 500 (count (first replies))))
+        (is (verify-reply raw packet (first replies)))))
+    (testing "only a sorted offer including P-384 is eligible, with optional matching SRV"
+      (let [packets [(request/make-request {:ver [0]})
+                     (request/make-request {:ver [1]})
+                     (offer [1 version])
+                     (offer [version 1])
+                     (offer [version version])
+                     (offer [0x90000000])
+                     (request/make-request {:ver [version] :public-key (byte-array 52)})
+                     (request/make-request {:ver [version]})]
+            {:keys [replies rejected response-failed]} (server/batch-respond packets certs)]
+        (is (= [false false true false false false false true] (mapv bytes? replies)))
+        (is (= [6 0] [rejected response-failed]))))
+    (testing "a missing delegation is a signing failure"
+      (is (= {:replies [nil] :rejected 0 :response-failed 1}
+             (respond (dissoc certs version)))))
+    (testing "sign only within the half-open delegation window"
+      (let [[start end] (:validity-micros certs)]
+        (doseq [t [(dec start) start (dec end) end]]
+          (with-redefs [u/now-micros (fn ^long [] t)]
+            (is (= (if (<= start t (dec end)) 0 1)
+                   (:response-failed (respond certs))))))))))
+
+(deftest one-signature-per-batch
+  (let [lt (p384/gen-key-pair)
+        raw (p384/encode-public-key (.getPublic lt))
+        certs (server/mint-p384-certificate-map lt)
+        packets (mapv #(request/make-request {:ver [version] :msg-size % :public-key raw})
+                      (take 256 (cycle [1012 1024])))
+        calls (atom 0)
+        sign sig/sign-srep
+        {:keys [replies rejected response-failed]}
+        (with-redefs [sig/sign-srep (fn [& args] (swap! calls inc) (apply sign args))]
+          (server/batch-respond packets certs))]
+    (is (= 1 @calls))
+    (is (= [0 0] [rejected response-failed]))
+    (is (= 256 (count replies)))
+    (when (is (every? #(= 756 (count %)) replies))
+      (is (every? true? (map #(verify-reply raw %1 %2) packets replies))))))

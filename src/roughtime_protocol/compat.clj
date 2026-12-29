@@ -27,7 +27,7 @@
     {0 (assoc early :layout :google :timestamp :unix-micros :padding :google
               :merkle (assoc merkle :hash-size 64))
      1 rfc
-     ;; Experimental client only. Keep the server's enabled list unchanged.
+     ;; This version uses its own signing identity.
      p384-version (assoc rfc :scheme p384 :contexts :p384)
      0x80000001 early
      0x80000002 (assoc-in early [:merkle :digest] :sha-512-256)
@@ -72,15 +72,14 @@
       (throw (ex-info "No signature contexts for this version" {:version version}))))
 
 (defn advertised-versions
-  "RFC v1 reserves zero. Preserve the existing draft advertisement."
+  "Advertise only versions served by this identity. RFC v1 reserves zero."
   [version]
-  (if (:reserved-zero? (profile version))
-    (filterv pos? config/supported-versions)
-    config/supported-versions))
+  (cond
+    (= p384-version version) [p384-version]
+    (:reserved-zero? (profile version)) (filterv pos? config/supported-versions)
+    :else config/supported-versions))
 
-(defn choose-version
-  "Prefer v1, then the latest enabled draft. Retain the typed draft fallback
-   for disjoint offers. A missing VER denotes Google."
+(defn- choose-ed25519-version
   [client-vers]
   (if (seq client-vers)
     (let [offered (set client-vers)]
@@ -114,12 +113,22 @@
       (throw (ex-info "TYPE must be 0 in a request" {:TYPE value}))))
   :ok)
 
+(defn choose-version
+  "Ed25519 prefers v1, then the latest enabled draft, with a typed draft
+   fallback. A missing VER denotes Google. P-384 must be offered explicitly."
+  ([offers] (choose-ed25519-version offers))
+  ([offers algorithm]
+   (case algorithm
+     :ed25519 (choose-ed25519-version offers)
+     :ecdsa-p384 (or (some #{p384-version} offers)
+                     (throw (ex-info "P-384 was not offered" {:VER offers}))))))
+
 (defn- checked-version
   "Apply the selected version's VER rules to the entire list, including unknown IDs."
-  [offers]
+  [offers algorithm]
   (when (empty? offers)
     (throw (ex-info "VER must contain at least one uint32 entry" {})))
-  (let [chosen (choose-version offers)]
+  (let [chosen (choose-version offers algorithm)]
     (when (zero? chosen)
       (throw (ex-info "VER cannot select Google" {:VER offers})))
     (case (:offers (profile chosen))
@@ -137,12 +146,13 @@
     chosen))
 
 (defn validate-and-return-vers
-  "Decode an incoming VER. A server may fall back when no version is shared."
-  [^bytes vrs]
-  (if (nil? vrs)
-    {:client-vers [0] :chosen-ver (choose-version nil)}
-    (let [offers (e/bytes->u32-list vrs)]
-      {:client-vers offers :chosen-ver (checked-version offers)})))
+  "Decode VER for one server identity. Only the Ed25519 server supports fallback."
+  ([vrs] (validate-and-return-vers vrs :ed25519))
+  ([^bytes vrs algorithm]
+   (if (nil? vrs)
+     {:client-vers [0] :chosen-ver (choose-version nil algorithm)}
+     (let [offers (e/bytes->u32-list vrs)]
+       {:client-vers offers :chosen-ver (checked-version offers algorithm)}))))
 
 (defn outgoing-version
   "Choose a request format that can carry every known offer (RFC 10049 §5.1.1)."
@@ -157,14 +167,14 @@
     (throw (ex-info "VER must list positive uint32 IDs. Use [0] alone for Google."
                     {:VER offers}))
 
-    ;; Client-only offers cannot use the Ed25519 server's negotiation fallback.
+    ;; A client pins one signing scheme per request.
     (= [p384-version] offers) p384-version
 
     (some #{p384-version} offers)
     (throw (ex-info "P-384 must be the only offered version" {:VER offers}))
 
     :else
-    (let [chosen (checked-version offers)
+    (let [chosen (checked-version offers :ed25519)
           size (required-nonce-length chosen)]
       ;; The server's fallback does not count as a version offered by the client.
       (when-not (some #{chosen} offers)
