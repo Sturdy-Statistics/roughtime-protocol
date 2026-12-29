@@ -16,7 +16,7 @@
 
 (defn- valid-pubk? [scheme ^bytes pubk]
   (case (:algorithm scheme)
-    :ed25519 (= (:public-key-size scheme) (alength pubk))
+    :ed25519 (and (bytes? pubk) (= (:public-key-size scheme) (alength pubk)))
     :ecdsa-p384 (try (some? (p384/decode-public-key pubk))
                      (catch IllegalArgumentException _ false))))
 

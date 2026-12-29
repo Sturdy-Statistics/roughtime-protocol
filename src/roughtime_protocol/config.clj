@@ -19,7 +19,9 @@
   [1 0x8000000c 0x8000000b 0x8000000a 0x80000009 0x80000008
    0x80000006 0x80000004 0x80000003 0x80000002 0x80000001 0])
 
-(def supported-versions (vec (sort version-preference)))
+(def supported-versions
+  "Sorted wire versions enabled on the default Ed25519 server identity."
+  (vec (sort version-preference)))
 (def supported-versions-set (set supported-versions))
 
 (when-not (and (<= 1 (count supported-versions) 32)

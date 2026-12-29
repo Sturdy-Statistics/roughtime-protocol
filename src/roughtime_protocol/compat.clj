@@ -47,7 +47,9 @@
   (or (get profiles version)
       (throw (ex-info "Unknown VER tag" {:version version}))))
 
-(defn client-version? [v]
+(defn client-version?
+  "True for enabled Ed25519 versions and experimental P-384."
+  [v]
   (or (= p384-version v) (contains? config/supported-versions-set v)))
 
 (defn signing-algorithm [version] (get-in (profile version) [:scheme :algorithm]))

@@ -85,6 +85,7 @@
     (is (= 96 (count (get (tlv/decode-rt-message packet) "SIG"))))
     (is (= 52 (count pubk)))
     (is (= (.getPublic online) (p384/decode-public-key pubk)))
+    (is (thrown? clojure.lang.ExceptionInfo (cert/dele-bytes nil 1 2)))
     (is (thrown? clojure.lang.ExceptionInfo (cert/dele-bytes pubk 1 2)))
     (is (thrown? clojure.lang.ExceptionInfo (cert/dele-bytes (byte-array 52) 1 2 opts)))
     (is (= [1700000000 1700003600] [mint maxt]))
