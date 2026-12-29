@@ -7,6 +7,7 @@
    [roughtime-protocol.config :as config]
    [roughtime-protocol.time :as time]
    [roughtime-protocol.util :as u]
+   [roughtime-protocol.p384 :as p384]
    [roughtime-protocol.sign :as sign]
    [roughtime-protocol.sig  :as sig]
    [roughtime-protocol.cert :as cert]
@@ -48,6 +49,29 @@
                 :let [certificate (issue (first versions))]
                 v versions]
             [v certificate]))))
+
+(defn mint-p384-certificate-map
+  "Issue one experimental P-384 delegation. Verify that the supplied
+   long-term key pair matches before using its public key for SRV."
+  [^KeyPair longterm & {:keys [expires-in-seconds] :or {expires-in-seconds 3600}}]
+  (when-not (pos-int? expires-in-seconds)
+    (throw (ex-info "P-384 lifetime must be a positive whole number of seconds" {})))
+  (let [version compat/p384-version
+        public (.getPublic longterm)
+        raw (p384/encode-public-key public)
+        online (p384/gen-key-pair)
+        ;; P-384 has one version, with whole-second MINT and MAXT.
+        start (* time/micros-per-second (time/micros->seconds (u/now-micros)))
+        end (+ start (* time/micros-per-second expires-in-seconds))
+        certificate (cert/make-certificate (.getPublic online) (.getPrivate longterm)
+                                           {:version version :mint-micros start :maxt-micros end})]
+    (when-not (cert/verify-cert? certificate public {:version version})
+      (throw (ex-info "P-384 delegation did not verify against the long-term public key" {})))
+    {:algorithm :ecdsa-p384
+     :online-prv!! (.getPrivate online)
+     :validity-micros [start end]
+     :srv (srv/srv-value raw)
+     version certificate}))
 
 (defn- selected-request [packet cert-map opts]
   (when (bytes? packet)

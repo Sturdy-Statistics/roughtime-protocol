@@ -14,17 +14,24 @@
 
 (set! *warn-on-reflection* true)
 
+(defn- valid-pubk? [scheme ^bytes pubk]
+  (case (:algorithm scheme)
+    :ed25519 (= (:public-key-size scheme) (alength pubk))
+    :ecdsa-p384 (try (some? (p384/decode-public-key pubk))
+                     (catch IllegalArgumentException _ false))))
+
 (defn dele-bytes
-  "Build DELE from already encoded numeric wire timestamps."
-  ^bytes [^bytes online-pub-raw32 mint maxt]
-  (when-not (= (:public-key-size compat/ed25519) (alength online-pub-raw32))
-    (throw (ex-info "PUBK must be 32 raw bytes" {:len (alength online-pub-raw32)})))
-  (when-not (< mint maxt)
-    (throw (ex-info "MAXT must be greater than MINT" {:maxt maxt :mint mint})))
-  (tlv/encode-rt-message
-   {"PUBK" online-pub-raw32
-    "MINT" (time/timestamp-bytes mint)
-    "MAXT" (time/timestamp-bytes maxt)}))
+  "Build DELE from a wire key and numeric wire timestamps. Defaults to Ed25519."
+  (^bytes [pubk mint maxt] (dele-bytes pubk mint maxt {:version 1}))
+  (^bytes [^bytes pubk mint maxt {:keys [version]}]
+   (when-not (valid-pubk? (:scheme (compat/profile version)) pubk)
+     (throw (ex-info "Invalid PUBK for version" {:version version})))
+   (when-not (< mint maxt)
+     (throw (ex-info "MAXT must be greater than MINT" {:maxt maxt :mint mint})))
+   (tlv/encode-rt-message
+    {"PUBK" pubk
+     "MINT" (time/timestamp-bytes mint)
+     "MAXT" (time/timestamp-bytes maxt)})))
 
 (defn cert-bytes
   "Build the CERT TLV message by signing a DELE message."
@@ -42,19 +49,16 @@
   (let [v (have integer? version)
         mint (or mint-micros (time/unix->micros v mint-seconds))
         maxt (or maxt-micros (time/unix->micros v maxt-seconds))
-        dele (dele-bytes (ed/public-key->raw-pub32 online-pub)
+        pubk (case (get-in (compat/profile v) [:scheme :algorithm])
+               :ed25519 (ed/public-key->raw-pub32 online-pub)
+               :ecdsa-p384 (p384/encode-public-key online-pub))
+        dele (dele-bytes pubk
                          (time/micros->timestamp v mint)
-                         (time/micros->timestamp v maxt))]
+                         (time/micros->timestamp v maxt) {:version v})]
     (cert-bytes dele longterm-prv {:version v})))
 
 (defn- decode-time [version bs]
   (time/timestamp->micros version (e/uint64-le->bigint bs)))
-
-(defn- valid-pubk? [scheme ^bytes pubk]
-  (case (:algorithm scheme)
-    :ed25519 (= (:public-key-size scheme) (alength pubk))
-    :ecdsa-p384 (try (some? (p384/decode-public-key pubk))
-                     (catch IllegalArgumentException _ false))))
 
 (defn verify-cert?
   "Verify a CERT against a long-term public key.

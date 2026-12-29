@@ -2,7 +2,9 @@
   "Signing and verification for Roughenough's experimental ECDSA P-384 wire format."
   (:require [roughtime-protocol.sign] ; registers the BC provider
             [roughtime-protocol.util :as u])
-  (:import (java.security KeyFactory PrivateKey PublicKey Signature)
+  (:import (java.security KeyFactory KeyPair KeyPairGenerator PrivateKey PublicKey Signature)
+           (java.security.spec ECGenParameterSpec)
+           (java.util Arrays)
            (org.bouncycastle.crypto.signers PlainDSAEncoding StandardDSAEncoding)
            (org.bouncycastle.jce ECNamedCurveTable)
            (org.bouncycastle.jce.interfaces ECPrivateKey ECPublicKey)
@@ -13,6 +15,21 @@
 (def ^:private ^ECParameterSpec params (ECNamedCurveTable/getParameterSpec "secp384r1"))
 (def ^:private ^BigInteger order (.getN params))
 (def ^:private ^BigInteger half-order (.shiftRight order 1))
+
+(defn gen-key-pair ^KeyPair []
+  (let [generator (KeyPairGenerator/getInstance "EC" "BC")]
+    (.initialize generator (ECGenParameterSpec. "secp384r1"))
+    (.generateKeyPair generator)))
+
+(defn- public-key? [key]
+  (and (instance? ECPublicKey key) (= params (.getParameters ^ECPublicKey key))))
+
+(defn encode-public-key
+  "Return the compressed SEC1 point followed by three zero bytes."
+  ^bytes [^PublicKey key]
+  (when-not (public-key? key)
+    (throw (ex-info "Expected a Bouncy Castle P-384 public key" {})))
+  (Arrays/copyOf (.getEncoded (.getQ ^ECPublicKey key) true) 52))
 
 (defn decode-public-key
   "Decode a padded SEC1 compressed point. BC checks the coordinate and curve."
@@ -49,8 +66,7 @@
 (defn verify-with-context
   "Verify the fixed-width signature over the context and original tag value."
   [^bytes context ^bytes data ^PublicKey key ^bytes signature]
-  (and (instance? ECPublicKey key)
-       (= params (.getParameters ^ECPublicKey key))
+  (and (public-key? key)
        (canonical-signature? signature)
        (let [verifier (Signature/getInstance "SHA384withPLAIN-ECDSA" "BC")]
          (.initVerify verifier key)
