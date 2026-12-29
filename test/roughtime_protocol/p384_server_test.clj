@@ -154,13 +154,14 @@
                  (server/mint-p384-certificate-map
                   (KeyPair. pub (.getPrivate (p384/gen-key-pair))))))))
 
-(defn- verify-reply [raw packet reply]
+(defn- check-reply [raw packet reply expected-index]
   (let [exchange (client/response->exchange
                   {:request-bytes packet :response-bytes {:bytes reply}
                    :server-map {:version-no version :public-key-type "ecdsa-p384"
                                 :public-key (u/bytes->b64 raw)}})]
-    (and (= [version] (get-in exchange [:parsed "SREP" "VERS"]))
-         (= :ok (client/validate-response exchange)))))
+    (is (= [version] (get-in exchange [:parsed "SREP" "VERS"])))
+    (is (= expected-index (get-in exchange [:parsed "INDX"])))
+    (is (= :ok (client/validate-response exchange)))))
 
 (deftest select-only-the-configured-identity
   (let [lt (p384/gen-key-pair)
@@ -175,7 +176,7 @@
     (let [{:keys [replies rejected response-failed]} (respond certs)]
       (is (= [0 0] [rejected response-failed]))
       (when (is (= 500 (count (first replies))))
-        (is (verify-reply raw packet (first replies)))))
+        (check-reply raw packet (first replies) 0)))
     (testing "only a sorted offer including P-384 is eligible, with optional matching SRV"
       (let [packets [(request/make-request {:ver [0]})
                      (request/make-request {:ver [1]})
@@ -186,8 +187,10 @@
                      (request/make-request {:ver [version] :public-key (byte-array 52)})
                      (request/make-request {:ver [version]})]
             {:keys [replies rejected response-failed]} (server/batch-respond packets certs)]
-        (is (= [false false true false false false false true] (mapv bytes? replies)))
-        (is (= [6 0] [rejected response-failed]))))
+        (is (= [6 0] [rejected response-failed]))
+        (when (is (= [false false true false false false false true] (mapv bytes? replies)))
+          ;; Only slots 2 and 7 contribute leaves. Slot 7 offered P-384 alone.
+          (check-reply raw (packets 7) (replies 7) 1))))
     (testing "a missing delegation is a signing failure"
       (is (= {:replies [nil] :rejected 0 :response-failed 1}
              (respond (dissoc certs version)))))
@@ -211,6 +214,8 @@
           (server/batch-respond packets certs))]
     (is (= 1 @calls))
     (is (= [0 0] [rejected response-failed]))
-    (is (= 256 (count replies)))
-    (when (is (every? #(= 756 (count %)) replies))
-      (is (every? true? (map #(verify-reply raw %1 %2) packets replies))))))
+    (when (and (is (= 256 (count replies)))
+               (is (every? #(= 756 (count %)) replies)))
+      (doseq [i (range (count packets))]
+        (testing (str "reply " i)
+          (check-reply raw (packets i) (replies i) i))))))
