@@ -4,6 +4,7 @@
    [roughtime-protocol.util :as util]
    [roughtime-protocol.tlv :as tlv]
    [roughtime-protocol.endian :as e]
+   [roughtime-protocol.p384 :as p384]
    [roughtime-protocol.sign :as ed]
    [roughtime-protocol.sig :as sig]
    [roughtime-protocol.time :as time]
@@ -49,23 +50,29 @@
 (defn- decode-time [version bs]
   (time/timestamp->micros version (e/uint64-le->bigint bs)))
 
+(defn- valid-pubk? [scheme ^bytes pubk]
+  (case (:algorithm scheme)
+    :ed25519 (= (:public-key-size scheme) (alength pubk))
+    :ecdsa-p384 (try (some? (p384/decode-public-key pubk))
+                     (catch IllegalArgumentException _ false))))
+
 (defn verify-cert?
   "Verify a CERT against a long-term public key.
-   Returns :pubk (raw32), :mint and :maxt (whole Unix seconds) on success."
+   Returns :pubk (wire bytes), :mint and :maxt (whole Unix seconds) on success."
   [^bytes cert ^PublicKey longterm-pub {:keys [version]}]
   (let [v    (have integer? version)
         m    (tlv/decode-rt-message cert)
         dele (get m "DELE")
         sig  (get m "SIG")
-        {:keys [signature-size public-key-size]} (:scheme (compat/profile v))]
+        scheme (:scheme (compat/profile v))]
 
-    (when (and dele sig (= signature-size (alength ^bytes sig))
+    (when (and dele sig (= (:signature-size scheme) (alength ^bytes sig))
                (sig/verify-dele? dele longterm-pub sig {:version v}))
       (let [dm      (tlv/decode-rt-message dele)
             pubk    (get dm "PUBK")
             mint-bs (get dm "MINT")
             maxt-bs (get dm "MAXT")]
-        (when (and pubk mint-bs maxt-bs (= public-key-size (alength ^bytes pubk)))
+        (when (and pubk mint-bs maxt-bs (valid-pubk? scheme pubk))
           {:pubk pubk
            :mint (time/micros->seconds (decode-time v mint-bs))
            :maxt (time/micros->seconds (decode-time v maxt-bs))})))))

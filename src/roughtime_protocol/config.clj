@@ -39,7 +39,9 @@
   {:legacy {:dele ctx-dele-google :srep ctx-srep}
    :draft  {:dele ctx-dele :srep ctx-srep}
    :rfc    {:dele (.getBytes "Roughtime v1 delegation signature\0" "US-ASCII")
-            :srep (.getBytes "Roughtime v1 response signature\0" "US-ASCII")}})
+            :srep (.getBytes "Roughtime v1 response signature\0" "US-ASCII")}
+   :p384   {:dele (.getBytes "Roughtime 0x80000384 delegation signature\0" "US-ASCII")
+            :srep (.getBytes "Roughtime 0x80000384 response signature\0" "US-ASCII")}})
 
 ;; Preserve the historical :version labels, even on Google presets that
 ;; inherited an IETF label. Only :version-no determines the request.
