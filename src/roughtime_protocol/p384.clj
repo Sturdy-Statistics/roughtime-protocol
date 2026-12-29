@@ -1,10 +1,11 @@
 (ns roughtime-protocol.p384
-  "Verification for Roughenough's experimental ECDSA P-384 wire format."
+  "Signing and verification for Roughenough's experimental ECDSA P-384 wire format."
   (:require [roughtime-protocol.sign] ; registers the BC provider
             [roughtime-protocol.util :as u])
-  (:import (java.security KeyFactory PublicKey Signature)
+  (:import (java.security KeyFactory PrivateKey PublicKey Signature)
+           (org.bouncycastle.crypto.signers PlainDSAEncoding StandardDSAEncoding)
            (org.bouncycastle.jce ECNamedCurveTable)
-           (org.bouncycastle.jce.interfaces ECPublicKey)
+           (org.bouncycastle.jce.interfaces ECPrivateKey ECPublicKey)
            (org.bouncycastle.jce.spec ECParameterSpec ECPublicKeySpec)))
 
 (set! *warn-on-reflection* true)
@@ -21,6 +22,22 @@
     (throw (IllegalArgumentException. "Expected a padded, compressed P-384 public key")))
   (let [point (.decodePoint (.getCurve params) (u/slice raw 0 49))]
     (.generatePublic (KeyFactory/getInstance "EC" "BC") (ECPublicKeySpec. point params))))
+
+(defn sign-with-context
+  "Sign the context and tag with RFC 6979 ECDSA. Emit fixed-width r || s."
+  ^bytes [^bytes context ^bytes data ^PrivateKey key]
+  (when-not (and (instance? ECPrivateKey key)
+                 (= params (.getParameters ^ECPrivateKey key)))
+    (throw (ex-info "Expected a Bouncy Castle P-384 signing key" {})))
+  ;; BC's deterministic signer returns DER. Convert to the wire format
+  ;; after normalizing S as required by sections 5.2–5.5 of the proposal.
+  (let [signer (Signature/getInstance "SHA384withDetECDSA" "BC")]
+    (.initSign signer key)
+    (.update signer context)
+    (.update signer data)
+    (let [[r s] (.decode StandardDSAEncoding/INSTANCE order (.sign signer))
+          low-s (if (> s half-order) (.subtract order s) s)]
+      (.encode PlainDSAEncoding/INSTANCE order r low-s))))
 
 (defn- canonical-signature? [^bytes signature]
   ;; PLAIN-ECDSA expects r || s but does not enforce the protocol's low-S rule.

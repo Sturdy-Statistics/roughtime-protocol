@@ -9,10 +9,11 @@
 
 (set! *warn-on-reflection* true)
 
-(defn- signing-context [version tag]
-  (when-not (= :ed25519 (get-in (compat/profile version) [:scheme :algorithm]))
-    (throw (ex-info "Signing is unsupported for this version" {:version version})))
-  (tag (compat/signature-contexts version)))
+(defn- sign [version tag data key]
+  (let [context (tag (compat/signature-contexts version))]
+    (case (get-in (compat/profile version) [:scheme :algorithm])
+      :ed25519 (ed/sign-with-context context data key)
+      :ecdsa-p384 (p384/sign-with-context context data key))))
 
 (defn- verify [version tag data key signature]
   (let [context (tag (compat/signature-contexts version))]
@@ -22,14 +23,14 @@
 
 (defn sign-dele
   ^bytes [^bytes dele-bytes ^PrivateKey longterm-prv {:keys [version]}]
-  (ed/sign-with-context (signing-context version :dele) dele-bytes longterm-prv))
+  (sign version :dele dele-bytes longterm-prv))
 
 (defn sign-srep
   "Sign SREP for the selected version. The two-argument form retains the draft context."
   (^bytes [srep-bytes online-prv]
    (ed/sign-with-context config/ctx-srep srep-bytes online-prv))
   (^bytes [^bytes srep-bytes ^PrivateKey online-prv {:keys [version]}]
-   (ed/sign-with-context (signing-context version :srep) srep-bytes online-prv)))
+   (sign version :srep srep-bytes online-prv)))
 
 (defn verify-srep?
   "Verify SREP in exactly one context. The three-argument form retains the draft context."
