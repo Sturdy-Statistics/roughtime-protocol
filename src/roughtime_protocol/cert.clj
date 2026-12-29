@@ -49,7 +49,7 @@
   (let [v (have integer? version)
         mint (or mint-micros (time/unix->micros v mint-seconds))
         maxt (or maxt-micros (time/unix->micros v maxt-seconds))
-        pubk (case (get-in (compat/profile v) [:scheme :algorithm])
+        pubk (case (compat/signing-algorithm v)
                :ed25519 (ed/public-key->raw-pub32 online-pub)
                :ecdsa-p384 (p384/encode-public-key online-pub))
         dele (dele-bytes pubk

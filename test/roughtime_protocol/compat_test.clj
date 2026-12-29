@@ -35,6 +35,12 @@
     (is (thrown? clojure.lang.ExceptionInfo (compat/validate-and-return-vers nil)))
     (is (thrown? clojure.lang.ExceptionInfo (compat/choose-version [2])))))
 
+(deftest signing-algorithm-by-version
+  (doseq [v config/supported-versions]
+    (is (= :ed25519 (compat/signing-algorithm v)) (util/long->hex v)))
+  (is (= :ecdsa-p384 (compat/signing-algorithm compat/p384-version)))
+  (is (thrown? clojure.lang.ExceptionInfo (compat/signing-algorithm 0xffffffff))))
+
 (deftest typed-wire-formats
   (doseq [v [0x8000000c 1]]
     (testing (util/long->hex v)

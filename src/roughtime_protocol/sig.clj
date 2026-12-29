@@ -11,13 +11,13 @@
 
 (defn- sign [version tag data key]
   (let [context (tag (compat/signature-contexts version))]
-    (case (get-in (compat/profile version) [:scheme :algorithm])
+    (case (compat/signing-algorithm version)
       :ed25519 (ed/sign-with-context context data key)
       :ecdsa-p384 (p384/sign-with-context context data key))))
 
 (defn- verify [version tag data key signature]
   (let [context (tag (compat/signature-contexts version))]
-    (case (get-in (compat/profile version) [:scheme :algorithm])
+    (case (compat/signing-algorithm version)
       :ed25519 (ed/verify-with-context context data key signature)
       :ecdsa-p384 (p384/verify-with-context context data key signature))))
 

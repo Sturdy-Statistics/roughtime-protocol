@@ -50,6 +50,7 @@
 (defn client-version? [v]
   (or (= p384-version v) (contains? config/supported-versions-set v)))
 
+(defn signing-algorithm [version] (get-in (profile version) [:scheme :algorithm]))
 (defn typed? [version] (= :typed (:layout (profile version))))
 (defn supports-srv? [version] (:srv? (profile version)))
 (defn required-nonce-length [version] (:nonce-size (profile version)))

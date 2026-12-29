@@ -42,7 +42,7 @@
   (when-not (compat/client-version? version-no)
     (throw (ex-info "Unsupported :version-no"
                     {:field :version-no :version-no version-no})))
-  (let [expected (name (get-in (compat/profile version-no) [:scheme :algorithm]))]
+  (let [expected (name (compat/signing-algorithm version-no))]
     (when-not (= public-key-type expected)
       (throw (ex-info (str "Version " (util/long->hex version-no) " requires an " expected " public key")
                       {:field :public-key-type :version-no version-no})))
