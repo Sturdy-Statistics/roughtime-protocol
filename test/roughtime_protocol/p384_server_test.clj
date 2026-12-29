@@ -13,8 +13,10 @@
             [roughtime-protocol.srv :as srv]
             [roughtime-protocol.tlv :as tlv]
             [roughtime-protocol.util :as u])
-  (:import (java.security KeyPair KeyPairGenerator Signature)
-           (java.security.spec ECGenParameterSpec)))
+  (:import (java.security KeyFactory KeyPair KeyPairGenerator Signature)
+           (java.security.spec ECGenParameterSpec)
+           (org.bouncycastle.jce ECNamedCurveTable)
+           (org.bouncycastle.jce.spec ECPrivateKeySpec)))
 
 (set! *warn-on-reflection* true)
 
@@ -24,6 +26,21 @@
   (let [generator (KeyPairGenerator/getInstance "EC" "BC")]
     (.initialize generator (ECGenParameterSpec. curve))
     (.generateKeyPair generator)))
+
+(deftest rfc6979-known-answer
+  ;; Public test key and SHA-384 "sample" from RFC 6979 Appendix A.2.6.
+  ;; https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.6
+  ;; The published S is high. Roughtime encodes n - S in the second half.
+  (let [x (BigInteger. (str "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA"
+                            "9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5") 16)
+        spec (ECPrivateKeySpec. x (ECNamedCurveTable/getParameterSpec "secp384r1"))
+        key (.generatePrivate (KeyFactory/getInstance "EC" "BC") spec)
+        signature (p384/sign-with-context (byte-array 0) (.getBytes "sample" "US-ASCII") key)]
+    (is (= (str "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa7"
+                "3d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46"
+                "6610b514ea0e87315e01bf24d9fcec70ecf18bf5e69dbad9"
+                "a727ea302393848fb4f04c6cd0423fdc7169525094629eab")
+           (u/bytes->hex-string signature)))))
 
 (deftest deterministic-signatures
   (let [pair (p384/gen-key-pair)
