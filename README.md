@@ -8,6 +8,7 @@ wire formats.
   https://roughtime.googlesource.com/roughtime/+/HEAD/PROTOCOL.md
 - selected IETF drafts through [draft 19](https://www.ietf.org/archive/id/draft-ietf-ntp-roughtime-19.html)
 - [RFC 10049](https://www.rfc-editor.org/rfc/rfc10049.html) version 1 (Ed25519)
+- [experimental P-384](#experimental-p-384-client) for explicit client requests only
 
 The published 0.3.0 release predates RFC v1 and [exponential backoff](#udp-retries).
 This library supports UDP only. A timeout never triggers a TCP connection.
@@ -64,21 +65,35 @@ in the batch. Every request keeps its original position in `:replies`.
 IETF draft 00 is unversioned and has no separate implementation.
 Drafts 05 and 07 are disabled.
 
-### Experimental P-384 verification
+### Experimental P-384 client
 
-The library can verify recorded exchanges from
+The UDP client can query servers implementing
 [Roughenough's P-384 experiment](https://github.com/int08h/roughenough/blob/aa28f53a3ce0df7f975a1d612d991ea480a35abd/doc/P384-SPEC-DELTA.md).
-The request must offer only `0x80000384`. The server map must specify
-`:version-no 0x80000384`, `:public-key-type "ecdsa-p384"` and the pinned
-`:public-key` in Base64. The key encodes a 49-byte compressed point followed
-by three zero bytes. Verification rejects fallback between signing schemes.
+Supply the server's trusted Base64 public key in `P384_KEY`. Its wire encoding
+is a 49-byte compressed point followed by three zero bytes. All 52 bytes
+contribute to the server selector (`SRV`).
+
+```clojure
+(require '[roughtime-protocol.client :as client])
+
+(client/process-time
+ (client/make-request
+  {:addresses [{:protocol "udp" :address "127.0.0.1:5319"}]
+   :version-no 0x80000384
+   :public-key-type "ecdsa-p384"
+   :public-key (System/getenv "P384_KEY")}))
+```
+
+The request must offer only `0x80000384`. A successful result reports
+`:response-version 2147484548`. The client rejects mismatched key types
+before transmission and rejects fallback between signing schemes.
+The library's server and signing functions still use Ed25519 only.
 
 Pass the original request and response packets to `client/response->exchange`,
 then call `client/validate-response` before using `client/process-time`.
 The [offline tests](test/roughtime_protocol/p384_test.clj) replay the
 [published examples](test-resources/p384/vectors.edn), including a batch of 64.
 Run them with `clojure -M:test -n roughtime-protocol.p384-test`.
-The UDP client, signing functions and server still use Ed25519 only.
 
 ### Negotiation and signatures
 
@@ -425,10 +440,12 @@ Evaluation count : 143532 in 6 samples of 23922 calls.
 ### Make a request
 
 `client/make-request` sends a UDP request using a server map with
-`:addresses`, `:version-no` and a Base64-encoded Ed25519 `:public-key`.
+`:addresses`, `:version-no` and a Base64-encoded `:public-key`. The key type
+defaults to Ed25519. [P-384](#experimental-p-384-client) requires an explicit pin.
 To build the same packet locally, call `(client/build-request-packet server nil)`.
 Passing `nil` generates a fresh nonce. Both functions check the server key
-when building the packet. To check a key separately, call `(client/parse-server-key key)`.
+when building the packet. To check the key and version together, call
+`(client/parse-request-key server)`.
 An invalid key raises `ExceptionInfo` with `:field :public-key`.
 
 The optional `:msg-size` in the server map sets the padded message length.
@@ -453,7 +470,7 @@ defaults to `config/default-request-versions` (`[0x8000000c]`). An optional
 
 Both APIs generate a nonce when you omit `:nonce`. If you supply one,
 use 64 bytes for Google and IETF drafts 01–04, and 32 bytes for later
-drafts and RFC v1.
+drafts, RFC v1 and experimental P-384.
 
 ### Respond to requests
 

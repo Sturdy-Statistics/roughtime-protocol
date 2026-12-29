@@ -6,10 +6,10 @@
             [roughtime-protocol.client :as client]
             [roughtime-protocol.compat :as compat]
             [roughtime-protocol.config :as config]
-            [roughtime-protocol.endian :as e]
             [roughtime-protocol.merkle :as merkle]
             [roughtime-protocol.p384 :as p384]
             [roughtime-protocol.packet :as packet]
+            [roughtime-protocol.request :as request]
             [roughtime-protocol.sig :as sig]
             [roughtime-protocol.sign :as ed]
             [roughtime-protocol.srv :as srv]
@@ -55,23 +55,45 @@
         (is (= 32 (alength ^bytes nonce) (compat/required-nonce-length version)))
         ;; Neither request contains SRV. Rebuild the exact framed leaf.
         (is (u/bytes= request-bytes
-                      (packet/encode-packet
-                       (tlv/encode-rt-message
-                        {"VER" (e/long->uint32-le version) "TYPE" (e/long->uint32-le 0)
-                         "NONC" nonce (compat/pad-tag version) (byte-array 940)}))))
+                      (request/make-request {:ver [version] :nonce nonce :msg-size 1012})))
         (is (:ok (merkle/valid-proof?
                   {:root (srep "ROOT") :index index :path-bytes (parsed "PATH")
                    :leaf-data (compat/merkle-leaf-data version nonce request-bytes)}
                   (compat/merkle-opts version))))))))
 
-(deftest verification-only
+(deftest pinned-requests
+  (is (= version (compat/outgoing-version [version])))
+  (doseq [{:keys [public-key srv]} (:srv fixtures)
+          :let [server {:version-no version :public-key-type "ecdsa-p384"
+                        :public-key (u/bytes->b64 (u/hex-string->bytes public-key))}
+                nonce (byte-array 32)
+                packet (client/build-request-packet server nonce)
+                message (tlv/decode-rt-message-recursive
+                         (:message (packet/decode-packet packet)) :request)]]
+    (is (= 1036 (alength ^bytes packet)))
+    (is (= [version] (message "VER")))
+    (is (= 0 (message "TYPE")))
+    (is (= srv (u/bytes->hex-string (message "SRV"))))
+    (is (u/bytes= nonce (message "NONC")))))
+
+(deftest reject-mixed-schemes
+  (doseq [offers [[1 version] [version version] [version 0x90000001]]]
+    (is (thrown? clojure.lang.ExceptionInfo (compat/outgoing-version offers))))
+  (let [p (:server-map (exchange (first (:exchanges fixtures))))
+        ed (config/ecosystem "SturdyStatistics-v1")]
+    (doseq [bad [(assoc ed :public-key-type "ecdsa-p384")
+                 (assoc ed :version-no version)
+                 (assoc p :version-no 1)
+                 (assoc p :public-key (:public-key ed))
+                 (dissoc p :public-key-type)
+                 (assoc p :public-key (u/bytes->b64 (byte-array 52)))]]
+      (is (thrown? clojure.lang.ExceptionInfo (client/build-request-packet bad nil))))))
+
+(deftest server-stays-ed25519
   (is (not (contains? config/supported-versions-set version)))
   (is (not (some #{version} (compat/advertised-versions 1))))
   (is (= 1 (compat/choose-version [1 version])))
-  (is (thrown? clojure.lang.ExceptionInfo (compat/outgoing-version [version])))
-  (is (thrown? clojure.lang.ExceptionInfo (compat/outgoing-version [1 version])))
-  (let [server (assoc (config/ecosystem "SturdyStatistics-v1") :public-key-type "ecdsa-p384")]
-    (is (thrown? clojure.lang.ExceptionInfo (client/build-request-packet server nil))))
+  (is (= config/fallback-version (compat/choose-version [version])))
   (let [key (.getPrivate (ed/gen-ed25519-kp))]
     (doseq [sign [sig/sign-dele sig/sign-srep]]
       (is (thrown? clojure.lang.ExceptionInfo

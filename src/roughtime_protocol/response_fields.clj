@@ -3,7 +3,6 @@
   (:require
    [clojure.string :as str]
    [roughtime-protocol.compat :as compat]
-   [roughtime-protocol.config :as config]
    [roughtime-protocol.util :as u]))
 
 (set! *warn-on-reflection* true)
@@ -44,7 +43,7 @@
       (when (or outer signed (contains? request "VER"))
         (invalid! ["VER"] "must identify an IETF version"))
 
-      (not (or (= compat/p384-version v) (contains? config/supported-versions-set v)))
+      (not (compat/client-version? v))
       (invalid! (if signed ["SREP" "VER"] ["VER"]) "is unsupported")
 
       (compat/typed? v)

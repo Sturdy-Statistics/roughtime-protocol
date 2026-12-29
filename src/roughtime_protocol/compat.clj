@@ -27,7 +27,7 @@
     {0 (assoc early :layout :google :timestamp :unix-micros :padding :google
               :merkle (assoc merkle :hash-size 64))
      1 rfc
-     ;; Known for verification only. Keep the server's enabled list unchanged.
+     ;; Experimental client only. Keep the server's enabled list unchanged.
      p384-version (assoc rfc :scheme p384 :contexts :p384)
      0x80000001 early
      0x80000002 (assoc-in early [:merkle :digest] :sha-512-256)
@@ -46,6 +46,9 @@
 (defn profile [version]
   (or (get profiles version)
       (throw (ex-info "Unknown VER tag" {:version version}))))
+
+(defn client-version? [v]
+  (or (= p384-version v) (contains? config/supported-versions-set v)))
 
 (defn typed? [version] (= :typed (:layout (profile version))))
 (defn supports-srv? [version] (:srv? (profile version)))
@@ -154,8 +157,11 @@
     (throw (ex-info "VER must list positive uint32 IDs. Use [0] alone for Google."
                     {:VER offers}))
 
+    ;; Client-only offers cannot use the Ed25519 server's negotiation fallback.
+    (= [p384-version] offers) p384-version
+
     (some #{p384-version} offers)
-    (throw (ex-info "P-384 is available for verification only" {:VER offers}))
+    (throw (ex-info "P-384 must be the only offered version" {:VER offers}))
 
     :else
     (let [chosen (checked-version offers)

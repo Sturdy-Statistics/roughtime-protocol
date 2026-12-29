@@ -36,16 +36,22 @@
          (throw (ex-info (str "Invalid :public-key. Expected a Base64-encoded " expected ".")
                          {:field :public-key} ex)))))))
 
+(defn parse-request-key
+  "Validate the declared key type against the requested version before UDP."
+  [{:keys [public-key public-key-type version-no] :or {public-key-type "ed25519"}}]
+  (let [expected (name (get-in (compat/profile version-no) [:scheme :algorithm]))]
+    (when-not (= public-key-type expected)
+      (throw (ex-info (str "Version " (util/long->hex version-no) " requires an " expected " public key")
+                      {:field :public-key-type :version-no version-no})))
+    (parse-server-key public-key public-key-type)))
+
 (defn build-request-packet
   "Build a request for the server's :version-no and base64 :public-key.
    Omit :msg-size to use the request builder's default message length.
    Pass nil for nonce to generate one of the required length."
-  ^bytes [{:keys [public-key public-key-type version-no msg-size]
-           :or {public-key-type "ed25519"}} ^bytes nonce]
-  (when-not (= "ed25519" public-key-type)
-    (throw (ex-info "UDP requests currently require an Ed25519 pin" {:field :public-key-type})))
+  ^bytes [{:keys [version-no msg-size] :as server} ^bytes nonce]
   (request/make-request
-   (cond-> {:public-key (:raw (parse-server-key public-key))
+   (cond-> {:public-key (:raw (parse-request-key server))
             :ver [version-no]
             :nonce nonce}
      (some? msg-size) (assoc :msg-size msg-size))))

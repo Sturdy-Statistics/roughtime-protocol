@@ -104,8 +104,9 @@
 
      * ver: nil or Seq[Integer]
          Use [0] or nil for Google, [1] for RFC v1 and [0x8000000c] for typed
-         drafts 14–19. The joint offer is [1 0x8000000c]. Include at least one
-         enabled version and use compatible nonce lengths.
+         drafts 14–19. The joint offer is [1 0x8000000c]. Use [0x80000384]
+         alone for experimental P-384. Include at least one enabled version
+         and use compatible nonce lengths.
          Defaults to `config/default-request-versions`.
 
      * nonce: byte[]
