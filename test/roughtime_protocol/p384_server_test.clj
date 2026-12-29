@@ -27,6 +27,17 @@
     (.initialize generator (ECGenParameterSpec. curve))
     (.generateKeyPair generator)))
 
+(deftest load-private-key
+  (let [pair (p384/gen-key-pair)
+        encoded #(.getEncoded (.getPrivate ^KeyPair %))
+        loaded (p384/pkcs8->private-key (encoded pair))
+        data (byte-array [1 2 3])
+        opts {:version version}]
+    (is (sig/verify-dele? data (.getPublic pair) (sig/sign-dele data loaded opts) opts))
+    (doseq [bad [(encoded (ec-pair "secp256r1")) (encoded (ed/gen-ed25519-kp)) (byte-array 8)]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"P-384"
+                            (p384/pkcs8->private-key bad))))))
+
 (deftest rfc6979-known-answer
   ;; Public test key and SHA-384 "sample" from RFC 6979 Appendix A.2.6.
   ;; https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.6

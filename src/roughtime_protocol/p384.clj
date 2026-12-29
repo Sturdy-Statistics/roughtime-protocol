@@ -3,7 +3,7 @@
   (:require [roughtime-protocol.sign] ; registers the BC provider
             [roughtime-protocol.util :as u])
   (:import (java.security KeyFactory KeyPair KeyPairGenerator PrivateKey PublicKey Signature)
-           (java.security.spec ECGenParameterSpec)
+           (java.security.spec ECGenParameterSpec InvalidKeySpecException PKCS8EncodedKeySpec)
            (java.util Arrays)
            (org.bouncycastle.crypto.signers PlainDSAEncoding StandardDSAEncoding)
            (org.bouncycastle.jce ECNamedCurveTable)
@@ -20,6 +20,21 @@
   (let [generator (KeyPairGenerator/getInstance "EC" "BC")]
     (.initialize generator (ECGenParameterSpec. "secp384r1"))
     (.generateKeyPair generator)))
+
+(defn- require-signing-key [key]
+  (when-not (and (instance? ECPrivateKey key)
+                 (= params (.getParameters ^ECPrivateKey key)))
+    (throw (ex-info "Expected a Bouncy Castle P-384 signing key" {})))
+  key)
+
+(defn pkcs8->private-key
+  "Load only a P-384 PKCS#8 private key with Bouncy Castle."
+  ^PrivateKey [^bytes encoded]
+  (try
+    (require-signing-key
+     (.generatePrivate (KeyFactory/getInstance "EC" "BC") (PKCS8EncodedKeySpec. encoded)))
+    (catch InvalidKeySpecException _
+      (throw (ex-info "Invalid P-384 PKCS#8 private key" {})))))
 
 (defn- public-key? [key]
   (and (instance? ECPublicKey key) (= params (.getParameters ^ECPublicKey key))))
@@ -43,9 +58,7 @@
 (defn sign-with-context
   "Sign the context and tag with RFC 6979 ECDSA. Emit fixed-width r || s."
   ^bytes [^bytes context ^bytes data ^PrivateKey key]
-  (when-not (and (instance? ECPrivateKey key)
-                 (= params (.getParameters ^ECPrivateKey key)))
-    (throw (ex-info "Expected a Bouncy Castle P-384 signing key" {})))
+  (require-signing-key key)
   ;; BC's deterministic signer returns DER. Convert to the wire format
   ;; after normalizing S as required by sections 5.2–5.5 of the proposal.
   (let [signer (Signature/getInstance "SHA384withDetECDSA" "BC")]
