@@ -3,9 +3,9 @@
    [taoensso.encore :as enc]
    [roughtime-protocol.util :as util])
   (:import
-   (java.security KeyPair KeyPairGenerator PrivateKey PublicKey
+   (java.security InvalidKeyException KeyPair KeyPairGenerator PrivateKey PublicKey
                   KeyFactory Signature SecureRandom Security)
-   (java.security.spec PKCS8EncodedKeySpec X509EncodedKeySpec)
+   (java.security.spec InvalidKeySpecException PKCS8EncodedKeySpec X509EncodedKeySpec)
 
    (org.bouncycastle.jce.provider BouncyCastleProvider)
    (org.bouncycastle.jcajce.interfaces EdDSAPrivateKey)
@@ -39,21 +39,40 @@
     (.initialize kpg 255 ^SecureRandom @secure-rng)
     (.generateKeyPair kpg)))
 
+(defn sign-with-context
+  "Stream context and data into the signer. Reject incompatible signing keys."
+  ^bytes [^bytes ctx ^bytes data ^PrivateKey prv]
+  (let [sig ^Signature @sig-Ed25519]
+    (try
+      (.initSign sig prv)
+      (catch InvalidKeyException _
+        (throw (ex-info "Expected an Ed25519 signing key" {}))))
+    (.update sig ctx)
+    (.update sig data)
+    (.sign sig)))
+
+(defn verify-with-context
+  "Verify the context and data. An incompatible public key returns false."
+  [^bytes ctx ^bytes data ^PublicKey pub ^bytes signature]
+  (let [sig ^Signature @sig-Ed25519]
+    (try
+      (.initVerify sig pub)
+      (.update sig ctx)
+      (.update sig data)
+      (.verify sig signature)
+      (catch InvalidKeyException _ false))))
+
+(def ^:private empty-context (byte-array 0))
+
 (defn sign
   "Create a 64-byte Ed25519 signature."
   ^bytes [^bytes ba-content ^PrivateKey signer-key-prv]
-  (let [sig ^Signature @sig-Ed25519]
-    (.initSign sig signer-key-prv)
-    (.update sig ba-content)
-    (.sign sig)))
+  (sign-with-context empty-context ba-content signer-key-prv))
 
 (defn verify
   "Verifies an Ed25519 signature."
   [^bytes ba-content ^PublicKey signer-key-pub ^bytes ba-signature]
-  (let [sig ^Signature @sig-Ed25519]
-    (.initVerify sig signer-key-pub)
-    (.update sig ba-content)
-    (.verify sig ba-signature)))
+  (verify-with-context empty-context ba-content signer-key-pub ba-signature))
 
 ;;; Raw32 / Seed32 formats
 
@@ -71,8 +90,10 @@
 (defn public-key->raw-pub32
   "Extracts the raw 32-byte public key using Bouncy Castle utilities."
   ^bytes [^PublicKey pub]
-  ;; This returns the raw 32-byte public key
-  (.getEncoded ^Ed25519PublicKeyParameters (PublicKeyFactory/createKey (.getEncoded pub))))
+  (let [params (PublicKeyFactory/createKey (.getEncoded pub))]
+    (when-not (instance? Ed25519PublicKeyParameters params)
+      (throw (ex-info "Expected an Ed25519 public key" {})))
+    (.getEncoded ^Ed25519PublicKeyParameters params)))
 
 (defn raw-seed32->private-key
   "Auditable reconstruction using BC PrivateKeyInfoFactory."
@@ -88,8 +109,10 @@
 (defn private-key->raw-seed32
   "Extracts the raw 32-byte seed from a PrivateKey using Bouncy Castle utilities."
   ^bytes [^PrivateKey prv]
-  ;; This returns the raw 32-byte seed (not the expanded 64-byte private key)
-  (.getEncoded ^Ed25519PrivateKeyParameters (PrivateKeyFactory/createKey (.getEncoded prv))))
+  (let [params (PrivateKeyFactory/createKey (.getEncoded prv))]
+    (when-not (instance? Ed25519PrivateKeyParameters params)
+      (throw (ex-info "Expected an Ed25519 signing key" {})))
+    (.getEncoded ^Ed25519PrivateKeyParameters params)))
 
 ;;; Private Key persistence (PKCS#8) format
 
@@ -104,7 +127,10 @@
   ^PrivateKey [^bytes pkcs8-bytes]
   (let [^KeyFactory kf (KeyFactory/getInstance "Ed25519" "BC")
         spec (PKCS8EncodedKeySpec. pkcs8-bytes)]
-    (.generatePrivate kf spec)))
+    (try
+      (.generatePrivate kf spec)
+      (catch InvalidKeySpecException _
+        (throw (ex-info "Invalid Ed25519 PKCS#8 private key" {}))))))
 
 (defn private-key->public-key
   "Return the public key for an Ed25519 signing key. Imported JCA keys
@@ -130,24 +156,6 @@
     (.generatePublic kf spec)))
 
 ;;; Helpers
-
-(defn sign-with-context
-  "Streams context and data into the signature object to avoid intermediate allocation."
-  ^bytes [^bytes ctx ^bytes data ^PrivateKey prv]
-  (let [sig ^Signature @sig-Ed25519]
-    (.initSign sig prv)
-    (.update sig ctx)
-    (.update sig data)
-    (.sign sig)))
-
-(defn verify-with-context
-  "Streams context and data into the verification object."
-  [^bytes ctx ^bytes data ^PublicKey pub ^bytes signature]
-  (let [sig ^Signature @sig-Ed25519]
-    (.initVerify sig pub)
-    (.update sig ctx)
-    (.update sig data)
-    (.verify sig signature)))
 
 (defn format-public-key
   [^PublicKey pub]

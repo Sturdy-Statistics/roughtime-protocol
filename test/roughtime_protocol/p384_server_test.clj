@@ -94,6 +94,41 @@
       (is (thrown? clojure.lang.ExceptionInfo (issue wrong lt)))
       (is (thrown? clojure.lang.ExceptionInfo (issue online wrong))))))
 
+(deftest mismatched-signing-keys
+  (doseq [[v expected generate other]
+          [[1 #"Ed25519" ed/gen-ed25519-kp p384/gen-key-pair]
+           [version #"P-384" p384/gen-key-pair ed/gen-ed25519-kp]]]
+    (testing (u/long->hex v)
+      (let [^KeyPair lt (generate)
+            ^KeyPair online (generate)
+            ^KeyPair wrong (other)
+            opts {:version v :mint-seconds 1700000000 :maxt-seconds 1700003600}
+            issue #(cert/make-certificate (.getPublic ^KeyPair %1) (.getPrivate ^KeyPair %2) opts)
+            certificate (issue online lt)
+            data (byte-array [1 2 3])]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (issue wrong lt)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (issue online wrong)))
+        (is (nil? (cert/verify-cert? certificate (.getPublic wrong) opts)))
+        (is (some? (cert/verify-cert? certificate (.getPublic lt) opts)))
+        (doseq [[sign verify pair] [[sig/sign-dele sig/verify-dele? lt]
+                                    [sig/sign-srep sig/verify-srep? online]]]
+          (let [signature (sign data (.getPrivate ^KeyPair pair) opts)]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo expected
+                                  (sign data (.getPrivate wrong) opts)))
+            (is (false? (verify data (.getPublic wrong) signature opts)))
+            (is (true? (verify data (.getPublic ^KeyPair pair) signature opts)))))))))
+
+(deftest ed25519-helpers-reject-p384-keys
+  (let [pair (p384/gen-key-pair)
+        private (.getPrivate pair)
+        data (byte-array [1 2 3])
+        signature (ed/sign data (.getPrivate (ed/gen-ed25519-kp)))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Ed25519" (ed/sign data private)))
+    (is (false? (ed/verify data (.getPublic pair) signature)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Ed25519" (ed/private-key->raw-seed32 private)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Ed25519"
+                          (server/mint-new-certificate-map private)))))
+
 (deftest single-identity
   (let [lt (p384/gen-key-pair)
         pub (.getPublic lt)
