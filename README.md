@@ -15,20 +15,16 @@ The library supports UDP only. A timeout never triggers a TCP connection.
 Version 0.4.0 added RFC v1 and [exponential backoff](#udp-retries).
 Version 0.4.1 added ten [UDP presets](#preset-key-sources) and retired the
 [Cloudflare draft preset](#cloudflare-preset). Version 0.4.2 added RFC v1
-presets for `roughtime.se`, `teax` and `Inutile-US`. For Ed25519, add the
-published dependency to `deps.edn`.
+presets for `roughtime.se`, `teax` and `Inutile-US`. Version 0.5.0 adds
+[experimental P-384](#experimental-p-384-client) for clients and servers.
+Ed25519 remains the default.
+
+Add the published library to `deps.edn` for either signing algorithm.
 
 [![Clojars Project](https://img.shields.io/clojars/v/com.sturdystats/roughtime-protocol.svg)](https://clojars.org/com.sturdystats/roughtime-protocol)
 
 ```clojure
-{:deps {com.sturdystats/roughtime-protocol {:mvn/version "0.4.2"}}}
-```
-
-**Version 0.4.2 supports Ed25519 only.** To try experimental P-384 from a
-sibling project, point its `deps.edn` at this checkout.
-
-```clojure
-{:deps {com.sturdystats/roughtime-protocol {:local/root "../roughtime-protocol"}}}
+{:deps {com.sturdystats/roughtime-protocol {:mvn/version "0.5.0"}}}
 ```
 
 Run `clojure -X:test` here for the offline protocol suite. The companion
