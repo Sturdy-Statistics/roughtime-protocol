@@ -96,6 +96,22 @@
   (println "Wrote jar:" jar-file)
   {:jar-file jar-file})
 
+(defn benchmark
+  "Build a standalone, offline throughput benchmark independently of the library JAR."
+  [_]
+  (let [classes "target/benchmark-classes"
+        output "target/roughtime-benchmark.jar"
+        main 'load-test.sweep
+        basis (b/create-basis {:project "deps.edn" :aliases [:benchmark]})]
+    (b/delete {:path classes})
+    (b/compile-clj {:basis basis :src-dirs ["src" "bench"]
+                    :class-dir classes :ns-compile [main]})
+    (spit (str classes "/benchmark.edn")
+          (pr-str {:commit (git-short-sha)
+                   :bcprov (get-in basis [:libs 'org.bouncycastle/bcprov-jdk18on :mvn/version])}))
+    (b/uber {:basis basis :class-dir classes :uber-file output :main main})
+    (println "Wrote" output)))
+
 (defn deploy
   "Build and deploy to Clojars."
   [_]
