@@ -431,6 +431,79 @@ The example iterates across all supported Ed25519 versions.
 
 ### Throughput
 
+#### Response throughput with prebuilt requests
+
+The [standalone benchmark](bench/load_test/sweep.clj) uses the public
+`server/batch-respond` API. It runs offline with disposable keys.
+
+On an Apple M5, batches of 256 achieved at least 97.7% of the best
+observed rate for each protocol and worker count. Two workers delivered
+**1.91×** the throughput of one at the median across all 32 protocol and
+batch-size combinations.
+
+| Protocol | Batch of 1, one worker | Batch of 256, one worker | Batch of 256, two workers |
+| --- | ---: | ---: | ---: |
+| Google | 52,437 | 320,708 | 604,045 |
+| Typed IETF | 45,737 | 191,779 | 362,314 |
+| RFC v1 | 45,860 | 194,351 | 367,688 |
+| P-384 | 8,188 | 180,272 | 342,114 |
+
+Values are median signed replies per second, rounded to whole replies.
+The [full results](plots/data/response/m5-summary.csv) include both worker
+counts and the observed minimum and maximum. [Run 1](plots/data/response/m5-1.csv)
+and [run 2](plots/data/response/m5-2.csv) used the same JAR from `e344d55`,
+macOS arm64, OpenJDK 26.0.1, Clojure 1.12.0 and Bouncy Castle 1.83.
+The second run was 3.5% slower at the median across cases. Treat smaller
+differences cautiously.
+
+Build once in the protocol checkout and copy the same JAR to each machine.
+Only Java is required to run it.
+
+```sh
+clojure -T:build benchmark
+java -Xms512m -Xmx512m -XX:+UseG1GC -XX:ActiveProcessorCount=2 \
+  -jar target/roughtime-benchmark.jar m5 --smoke > smoke.csv
+```
+
+For measurements, run twice on an idle machine. In the directory containing
+the JAR, set `machine` to a short label such as `m5` or `graviton2`.
+
+```sh
+machine=m5
+for run in 1 2
+do
+  java -Xms512m -Xmx512m -XX:+UseG1GC -XX:ActiveProcessorCount=2 \
+    -jar roughtime-benchmark.jar "$machine" \
+    > "$machine-$run.csv" 2> "$machine-$run.log" || break
+done
+```
+
+Each full run produces 256 CSV rows plus a header. Check for `Completed`
+in each log, which also records the build revision and runtime. The short
+`--smoke` run checks all 64 cases without warmup. Exclude it from results.
+
+* **Protocols.** Google, typed IETF drafts 14–19 (`0x8000000c`), RFC v1
+  and experimental P-384. Request messages are 1,024 bytes. All except
+  Google add a 12-byte header.
+* **Batch sizes.** 1, 4, 16, 64, 128, 256, 1,024 and 4,096. The UDP server
+  caps batches at 1,024. The 4,096 case exercises the protocol library only.
+  Google replies at that size exceed the request length.
+* **Trials.** After warmup, each of four trials prebuilds 65,536 requests
+  with fresh nonces per protocol and size. One and two workers process the
+  same packets in alternating order. Each worker signs whole batches.
+  The worker count excludes JVM threads and does not pin CPU cores.
+* **Timing.** `elapsed_ns` covers worker dispatch through completion,
+  including parsing, Merkle proofs, signing, encoding and reply counting.
+  `build_ns` records packet generation once per pair and appears on both
+  rows. Each worker's last reply is verified against its request and
+  expected version after timing. Missing replies, errors and failed
+  verification stop the run. UDP transport is outside this benchmark.
+* **Comparison.** Take the median of the eight `replies_per_second`
+  observations per machine, protocol, size and worker count. Divide the
+  two-worker median by the one-worker median to measure parallel speedup.
+
+#### Historical throughput including request generation
+
 On an Apple M5 with four workers, the protocol handled **334,659 signed
 replies per second** in batches of 256, the UDP server's default batch limit.
 Throughput rose from 89,446 replies per second at batch size 1 to a peak of
