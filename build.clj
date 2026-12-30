@@ -27,8 +27,6 @@
       str
       string/trim))
 
-(def commit-count (b/git-count-revs {}))
-
 (defn normalize-tag->version [tag]
   ;; Strip common leading "v"
   (if (and tag (string/starts-with? tag "v"))
@@ -42,16 +40,14 @@
       (when (seq tag) tag))
     (catch Throwable _ nil)))
 
-(def version
+(defn- library-version []
   (let [sha   (git-short-sha)
         exact (some-> (git-exact-tag) normalize-tag->version)
         last  (some-> (git-describe-last-tag) normalize-tag->version)]
     (cond
       exact exact
       last  (format "%s-g%s" last sha)
-      :else (format "0.1.%s-g%s" commit-count sha))))
-
-(def jar-file (format "%s/%s-%s.jar" target (name lib) version))
+      :else (format "0.1.%s-g%s" (b/git-count-revs {}) sha))))
 
 ;;; Tasks
 
@@ -66,12 +62,7 @@
   (b/copy-dir {:src-dirs ["src"]
                :target-dir class-dir}))
 
-(defn jar
-  "Create a thin JAR (not standalone) with a POM."
-  [_]
-  (clean nil)
-  (prepare nil)
-
+(defn- write-pom [version]
   (b/write-pom
    {:class-dir class-dir
     :lib       lib
@@ -88,13 +79,19 @@
      [:scm
       [:tag (git-describe-last-tag)]
       [:url "https://github.com/Sturdy-Statistics/roughtime-protocol"]
-      [:connection "scm:git:https://github.com/Sturdy-Statistics/roughtime-protocol.git"]]]})
+      [:connection "scm:git:https://github.com/Sturdy-Statistics/roughtime-protocol.git"]]]}))
 
-  (b/jar {:class-dir class-dir
-          :jar-file  jar-file})
-
-  (println "Wrote jar:" jar-file)
-  {:jar-file jar-file})
+(defn jar
+  "Create a thin JAR (not standalone) with a POM."
+  [_]
+  (let [version (library-version)
+        jar-file (format "%s/%s-%s.jar" target (name lib) version)]
+    (clean nil)
+    (prepare nil)
+    (write-pom version)
+    (b/jar {:class-dir class-dir :jar-file jar-file})
+    (println "Wrote jar:" jar-file)
+    {:jar-file jar-file}))
 
 (defn benchmark
   "Build a standalone, offline throughput benchmark independently of the library JAR."
