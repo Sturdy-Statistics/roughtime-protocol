@@ -1,26 +1,21 @@
-DATA=$(wildcard data/*.txt)
+SOURCES := $(wildcard *.tex)
+PDFS := $(SOURCES:.tex=.pdf)
+PNGS := $(SOURCES:.tex=.png)
+RESPONSE := response-1w response-2w response-speedup
+SUMMARIES := data/response/m5-summary.csv data/response/graviton2-summary.csv
 
-SOURCES=$(wildcard *.tex)
-
-PDFS=$(SOURCES:.tex=.pdf)
-
-PNGS=$(PDFS:.pdf=.png)
-
-
-
+.PHONY: all response clean
 all: $(PNGS) $(PDFS)
+response: $(addsuffix .png,$(RESPONSE)) $(addsuffix .pdf,$(RESPONSE))
 
-%.pdf: %.tex $(DATA)
-	pdflatex $<
+$(addsuffix .pdf,$(RESPONSE)): response.inc $(SUMMARIES)
+throughput.pdf fix.pdf: $(wildcard data/*.txt)
+
+%.pdf: %.tex
+	pdflatex -interaction=nonstopmode -halt-on-error $<
 
 %.png: %.pdf
-	gs -sDEVICE=pngalpha -sBATCH -sNOPAUSE -r300 -sOutputFile=$@ $<
+	gs -sDEVICE=pngalpha -dBATCH -dNOPAUSE -r300 -sOutputFile=$@ $<
 
 clean:
-	rm -f $(PDFS)
-	rm -f $(PNGS)
-	rm *.log
-	rm *.aux
-
-.phony:
-	all clean
+	rm -f $(PDFS) $(PNGS) $(SOURCES:.tex=.log) $(SOURCES:.tex=.aux)

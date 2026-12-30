@@ -1,0 +1,24 @@
+graviton2 {:sizes [1 4 16 64 128 256 1024 4096], :requests 65536, :trials 4, :warmup? true}
+{:commit "e344d55", :bcprov "1.83"}
+Linux aarch64 Amazon.com Inc. 25.0.5.1+2-LTS Clojure 1.12.0 max heap MiB 512
+google warming up
+ietf warming up
+rfc warming up
+p384 warming up
+google trial 1 of 4
+ietf trial 1 of 4
+rfc trial 1 of 4
+p384 trial 1 of 4
+ietf trial 2 of 4
+rfc trial 2 of 4
+p384 trial 2 of 4
+google trial 2 of 4
+rfc trial 3 of 4
+p384 trial 3 of 4
+google trial 3 of 4
+ietf trial 3 of 4
+p384 trial 4 of 4
+google trial 4 of 4
+ietf trial 4 of 4
+rfc trial 4 of 4
+Completed graviton2

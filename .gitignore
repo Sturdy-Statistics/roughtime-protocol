@@ -4,3 +4,4 @@ target
 *.pom.asc
 clj-watson.properties
 *.md
+!/THROUGHPUT.md
