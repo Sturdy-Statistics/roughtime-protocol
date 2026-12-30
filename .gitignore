@@ -5,3 +5,7 @@ target
 clj-watson.properties
 *.md
 !/THROUGHPUT.md
+
+# Ignore local EC2 downloads while keeping published runs in plots/data/response/.
+/graviton2-[0-9]*.csv
+/graviton2-[0-9]*.log
